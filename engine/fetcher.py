@@ -230,15 +230,29 @@ def fetch_relative_performance(codes: list[str], max_workers: int = 12) -> dict[
                 ret_0717 = ((latest - base_0717) / base_0717) * 100.0
                 excess_0717 = round(ret_0717 - csi_ret_0717, 1)
 
-        # Drawdown from 120d high
+        # Drawdown from 120d high & 60-day annualized volatility (for dynamic WACC beta)
         recent_high = max(c for _, c in rows[-120:])
         dd_pct = round(((latest - recent_high) / recent_high) * 100.0, 1) if recent_high > 0 else 0.0
+
+        ann_vol_60d = None
+        closes_61 = [c for _, c in rows[-61:]]
+        if len(closes_61) >= 21:
+            rets = [
+                math.log(closes_61[i] / closes_61[i - 1])
+                for i in range(1, len(closes_61))
+                if closes_61[i - 1] > 0 and closes_61[i] > 0
+            ]
+            if len(rets) >= 20:
+                mean_r = sum(rets) / len(rets)
+                var_r = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
+                ann_vol_60d = round(math.sqrt(var_r) * math.sqrt(252.0) * 100.0, 1)
 
         return code, {
             "ret_6m_pct": round(ret_6m, 1),
             "excess_6m_pp": round(excess_6m, 1),
             "excess_0717_pp": excess_0717,
             "drawdown_120d_pct": dd_pct,
+            "ann_vol_60d": ann_vol_60d,
         }
 
     results: dict[str, dict[str, Any]] = {
@@ -259,74 +273,322 @@ def fetch_relative_performance(codes: list[str], max_workers: int = 12) -> dict[
     return results
 
 
+def _fetch_em_report(
+    url: str,
+    report_name: str,
+    flt: str,
+    page_size: int = 8,
+    extra: dict[str, str] | None = None,
+    timeout: float = 9.0,
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {
+        "reportName": report_name,
+        "columns": "ALL",
+        "filter": flt,
+        "pageSize": page_size,
+        "sortColumns": "REPORT_DATE",
+        "sortTypes": "-1",
+    }
+    if extra:
+        params.update(extra)
+    try:
+        q = urllib.parse.urlencode(params)
+        data = json.loads(_http_get(f"{url}?{q}", timeout=timeout, retries=1))
+        return (data.get("result") or {}).get("data") or []
+    except Exception:
+        return []
+
+
+def _find_same_season_prior(rows: list[dict[str, Any]], cur: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not cur or not rows:
+        return None
+    cur_dt = str(cur.get("REPORT_DATE", ""))[:10]
+    if len(cur_dt) < 10:
+        return None
+    try:
+        target = f"{int(cur_dt[:4]) - 1}-{cur_dt[5:10]}"
+        for r in rows[1:]:
+            if str(r.get("REPORT_DATE", ""))[:10] == target:
+                return r
+    except ValueError:
+        return None
+    return None
+
+
+def _calc_yoy(cur: float | None, prev: float | None) -> float | None:
+    if cur is None or prev is None or abs(prev) < 1e-6:
+        return None
+    return ((cur - prev) / abs(prev)) * 100.0
+
+
 def _fetch_f10_one(code: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     sc = secucode(code)
+    flt_secu = f'(SECUCODE="{sc}")'
+    flt_code = f'(SECURITY_CODE="{code}")'
+    hsf10 = {"source": "HSF10", "client": "PC"}
+
     fin_out: dict[str, Any] = {}
     holders_out: dict[str, Any] = {}
 
-    # 1. Main financial indicators
-    try:
-        q = urllib.parse.urlencode({
-            "reportName": "RPT_F10_FINANCE_MAINFINADATA",
-            "columns": "REPORT_DATE,REPORT_DATE_NAME,EPSJB,BPS,ROEJQ,ZCFZL,MGJYXJJE,PARENTNETPROFIT,TOTALOPERATEREVETZ,PARENTNETPROFITTZ",
-            "filter": f'(SECUCODE="{sc}")',
-            "pageSize": 2,
-            "sortColumns": "REPORT_DATE",
-            "sortTypes": "-1",
-        })
-        rows = (json.loads(_http_get(f"{EM_F10_URL}?{q}", timeout=8.0, retries=1)).get("result") or {}).get("data") or []
-        if rows:
-            r = rows[0]
-            np_yuan = _safe_float(r.get("PARENTNETPROFIT"))
-            fin_out.update({
-                "report_label": r.get("REPORT_DATE_NAME") or "",
-                "bps": _safe_float(r.get("BPS")),
-                "eps": _safe_float(r.get("EPSJB")),
-                "roe": _safe_float(r.get("ROEJQ")),
-                "debt_ratio": _safe_float(r.get("ZCFZL")),
-                "ocf_ps": _safe_float(r.get("MGJYXJJE")),
-                "net_profit_yi": round(np_yuan / 1e8, 2) if np_yuan is not None else None,
-                "rev_yoy": _safe_float(r.get("TOTALOPERATEREVETZ")),
-                "np_yoy": _safe_float(r.get("PARENTNETPROFITTZ")),
-            })
-    except Exception:
-        pass
+    # 1. Full 3-statement F10 + Main + Controller Relation
+    main_rows = _fetch_em_report(EM_F10_URL, "RPT_F10_FINANCE_MAINFINADATA", flt_secu, 8, hsf10)
+    bal_rows = _fetch_em_report(EM_F10_URL, "RPT_F10_FINANCE_GBALANCE", flt_secu, 6, hsf10)
+    inc_rows = _fetch_em_report(EM_F10_URL, "RPT_F10_FINANCE_GINCOME", flt_secu, 6, hsf10)
+    cf_rows = _fetch_em_report(EM_F10_URL, "RPT_F10_FINANCE_GCASHFLOW", flt_secu, 4, hsf10)
+    rel_rows = _fetch_em_report(
+        EM_F10_URL, "RPT_F10_EH_RELATION", flt_secu, 6, {**hsf10, "sortColumns": "END_DATE"}
+    )
 
-    # 2. TTM Dividends (trailing 380d ex-dividend sum, or latest fiscal year >= 2025)
+    is_full_f10 = len(bal_rows) > 0
+    if not bal_rows:
+        bal_rows = _fetch_em_report(EM_WEB_URL, "RPT_DMSK_FN_BALANCE", flt_code, 6)
+    if not inc_rows:
+        inc_rows = _fetch_em_report(EM_WEB_URL, "RPT_DMSK_FN_INCOME", flt_code, 6)
+    if not cf_rows:
+        cf_rows = _fetch_em_report(EM_WEB_URL, "RPT_DMSK_FN_CASHFLOW", flt_code, 4)
+
+    actual_controller = None
+    controlling_shareholder = None
+    controller_ratio = None
+    for rr in rel_rows:
+        rel_type = str(rr.get("RELATED_RELATION") or "").strip()
+        h_name = str(rr.get("HOLDER_NAME") or "").strip()
+        if not h_name:
+            continue
+        if rel_type == "实际控制人" and actual_controller is None:
+            actual_controller = h_name
+            controller_ratio = _safe_float(rr.get("HOLD_RATIO"))
+        elif rel_type == "控股股东" and controlling_shareholder is None:
+            controlling_shareholder = h_name
+            if controller_ratio is None:
+                controller_ratio = _safe_float(rr.get("HOLD_RATIO"))
+
+    m0 = main_rows[0] if main_rows else None
+    m_yoy = _find_same_season_prior(main_rows, m0)
+    b0 = bal_rows[0] if bal_rows else None
+    b_yoy = _find_same_season_prior(bal_rows, b0)
+    i0 = inc_rows[0] if inc_rows else None
+    i_yoy = _find_same_season_prior(inc_rows, i0)
+    c0 = cf_rows[0] if cf_rows else None
+
+    if m0 or b0 or i0 or c0:
+        total_assets = _safe_float(b0.get("TOTAL_ASSETS")) if b0 else None
+        total_liab = _safe_float(b0.get("TOTAL_LIABILITIES")) if b0 else None
+        parent_equity = ((_safe_float(b0.get("TOTAL_PARENT_EQUITY")) if b0 else None) or (_safe_float(b0.get("TOTAL_EQUITY")) if b0 else None))
+        debt_ratio = (
+            (_safe_float(m0.get("ZCFZL")) if m0 else None)
+            or (_safe_float(b0.get("DEBT_ASSET_RATIO")) if b0 else None)
+            or ((total_liab / total_assets * 100.0) if (total_assets and total_liab is not None) else None)
+        )
+        monetary = _safe_float(b0.get("MONETARYFUNDS")) if b0 else None
+        trade_fin = ((_safe_float(b0.get("TRADE_FINASSET_NOTFVTPL")) if b0 else None) or (_safe_float(b0.get("TRADE_FINASSET")) if b0 else None) or 0.0)
+        cash = (monetary + max(0.0, trade_fin)) if monetary is not None else None
+
+        debt_fields = ["SHORT_LOAN", "NONCURRENT_LIAB_1YEAR", "LONG_LOAN", "BOND_PAYABLE", "SHORT_BOND_PAYABLE", "LEASE_LIAB"]
+        short_fields = {"SHORT_LOAN", "NONCURRENT_LIAB_1YEAR", "SHORT_BOND_PAYABLE"}
+        interest_debt = 0.0
+        short_debt = 0.0
+        any_debt_field = False
+        if b0:
+            for k in debt_fields:
+                if k in b0:
+                    any_debt_field = True
+                v = _safe_float(b0.get(k))
+                if v is not None and v > 0:
+                    interest_debt += v
+                    if k in short_fields:
+                        short_debt += v
+        has_debt_detail = is_full_f10 or any_debt_field
+
+        goodwill = _safe_float(b0.get("GOODWILL")) if b0 else None
+        if is_full_f10 and goodwill is None:
+            goodwill = 0.0
+
+        receivables = ((_safe_float(b0.get("ACCOUNTS_RECE")) if b0 else None) or (_safe_float(b0.get("NOTE_ACCOUNTS_RECE")) if b0 else None))
+        prev_rece = ((_safe_float(b_yoy.get("ACCOUNTS_RECE")) if b_yoy else None) or (_safe_float(b_yoy.get("NOTE_ACCOUNTS_RECE")) if b_yoy else None))
+        receivables_yoy = (_safe_float(b0.get("ACCOUNTS_RECE_YOY")) if b0 else None) or _calc_yoy(receivables, prev_rece)
+
+        inventory = _safe_float(b0.get("INVENTORY")) if b0 else None
+        prev_inv = _safe_float(b_yoy.get("INVENTORY")) if b_yoy else None
+        inventory_yoy = (_safe_float(b0.get("INVENTORY_YOY")) if b0 else None) or _calc_yoy(inventory, prev_inv)
+
+        other_rece = ((_safe_float(b0.get("TOTAL_OTHER_RECE")) if b0 else None) or (_safe_float(b0.get("OTHER_RECE")) if b0 else None))
+        prev_or = ((_safe_float(b_yoy.get("TOTAL_OTHER_RECE")) if b_yoy else None) or (_safe_float(b_yoy.get("OTHER_RECE")) if b_yoy else None))
+        other_rece_yoy = (_safe_float(b0.get("TOTAL_OTHER_RECE_YOY")) if b0 else None) or _calc_yoy(other_rece, prev_or)
+
+        prepayment = _safe_float(b0.get("PREPAYMENT")) if b0 else None
+        prev_pp = _safe_float(b_yoy.get("PREPAYMENT")) if b_yoy else None
+        prepayment_yoy = (_safe_float(b0.get("PREPAYMENT_YOY")) if b0 else None) or _calc_yoy(prepayment, prev_pp)
+
+        cip = _safe_float(b0.get("CIP")) if b0 else None
+        if cip is None and is_full_f10:
+            cip = 0.0
+        prev_cip = _safe_float(b_yoy.get("CIP")) if b_yoy else None
+        fixed_asset = _safe_float(b0.get("FIXED_ASSET")) if b0 else None
+
+        revenue = ((_safe_float(i0.get("TOTAL_OPERATE_INCOME")) if i0 else None) or (_safe_float(i0.get("OPERATE_INCOME")) if i0 else None) or (_safe_float(m0.get("TOTALOPERATEREVE")) if m0 else None))
+        prev_rev = ((_safe_float(i_yoy.get("TOTAL_OPERATE_INCOME")) if i_yoy else None) or (_safe_float(i_yoy.get("OPERATE_INCOME")) if i_yoy else None) or (_safe_float(m_yoy.get("TOTALOPERATEREVE")) if m_yoy else None))
+
+        sale_e = _safe_float(i0.get("SALE_EXPENSE")) if i0 else None
+        mgmt_e = _safe_float(i0.get("MANAGE_EXPENSE")) if i0 else None
+        rd_e = _safe_float(i0.get("RESEARCH_EXPENSE")) if i0 else None
+        p_sale = _safe_float(i_yoy.get("SALE_EXPENSE")) if i_yoy else None
+        p_mgmt = _safe_float(i_yoy.get("MANAGE_EXPENSE")) if i_yoy else None
+        p_rd = _safe_float(i_yoy.get("RESEARCH_EXPENSE")) if i_yoy else None
+
+        has_opex = bool(revenue and revenue > 0 and (sale_e is not None or mgmt_e is not None))
+        opex_ratio = (((sale_e or 0.0) + (mgmt_e or 0.0) + (rd_e or 0.0)) / revenue * 100.0) if has_opex else None
+        sga_ratio = (((sale_e or 0.0) + (mgmt_e or 0.0)) / revenue * 100.0) if has_opex else None
+        rd_ratio = ((rd_e / revenue * 100.0) if (revenue and revenue > 0 and rd_e is not None) else None)
+
+        has_prev_opex = bool(prev_rev and prev_rev > 0 and (p_sale is not None or p_mgmt is not None))
+        prev_opex_ratio = (((p_sale or 0.0) + (p_mgmt or 0.0) + (p_rd or 0.0)) / prev_rev * 100.0) if has_prev_opex else None
+        prev_sga_ratio = (((p_sale or 0.0) + (p_mgmt or 0.0)) / prev_rev * 100.0) if has_prev_opex else None
+
+        asset_imp = (_safe_float(i0.get("ASSET_IMPAIRMENT_LOSS")) if i0 else None) or (_safe_float(i0.get("ASSET_IMPAIRMENT_INCOME")) if i0 else None)
+        credit_imp = (_safe_float(i0.get("CREDIT_IMPAIRMENT_LOSS")) if i0 else None) or (_safe_float(i0.get("CREDIT_IMPAIRMENT_INCOME")) if i0 else None)
+        impairment_loss = None
+        if asset_imp is not None or credit_imp is not None:
+            impairment_loss = sum((-v if v < 0 else v) for v in (asset_imp, credit_imp) if v is not None)
+
+        net_profit = (_safe_float(m0.get("PARENTNETPROFIT")) if m0 else None) or (_safe_float(i0.get("PARENT_NETPROFIT")) if i0 else None)
+        prev_np = (_safe_float(m_yoy.get("PARENTNETPROFIT")) if m_yoy else None) or (_safe_float(i_yoy.get("PARENT_NETPROFIT")) if i_yoy else None)
+        np_yoy = (_safe_float(m0.get("PARENTNETPROFITTZ")) if m0 else None) or _calc_yoy(net_profit, prev_np)
+
+        deduct_profit = (_safe_float(m0.get("KCFJCXSYJLR")) if m0 else None) or (_safe_float(i0.get("DEDUCT_PARENT_NETPROFIT")) if i0 else None)
+        prev_dp = (_safe_float(m_yoy.get("KCFJCXSYJLR")) if m_yoy else None) or (_safe_float(i_yoy.get("DEDUCT_PARENT_NETPROFIT")) if i_yoy else None)
+        deduct_yoy = (_safe_float(m0.get("KCFJCXSYJLRTZ")) if m0 else None) or _calc_yoy(deduct_profit, prev_dp)
+
+        ocf = _safe_float(c0.get("NETCASH_OPERATE")) if c0 else None
+        capex_raw = _safe_float(c0.get("CONSTRUCT_LONG_ASSET")) if c0 else None
+        capex = abs(capex_raw) if capex_raw is not None else None
+        fcf = (ocf - capex) if (ocf is not None and capex is not None) else None
+
+        fin_out.update({
+            "ok": True,
+            "source": "东财F10三大报表" if is_full_f10 else "东财财报中心",
+            "report_label": (m0.get("REPORT_DATE_NAME") if m0 else "") or "最新财报",
+            "bps": _safe_float(m0.get("BPS")) if m0 else None,
+            "eps": _safe_float(m0.get("EPSJB")) if m0 else None,
+            "roe": _safe_float(m0.get("ROEJQ")) if m0 else None,
+            "roic": _safe_float(m0.get("ROIC")) if m0 else None,
+            "debt_ratio": debt_ratio,
+            "ocf_ps": _safe_float(m0.get("MGJYXJJE")) if m0 else None,
+            "net_profit": net_profit,
+            "net_profit_yi": round(net_profit / 1e8, 2) if net_profit is not None else None,
+            "net_profit_yoy": np_yoy,
+            "np_yoy": np_yoy,
+            "rev_yoy": (_safe_float(m0.get("TOTALOPERATEREVETZ")) if m0 else None) or _calc_yoy(revenue, prev_rev),
+            "deduct_profit": deduct_profit,
+            "deduct_profit_yoy": deduct_yoy,
+            "gross_margin": _safe_float(m0.get("XSMLL")) if m0 else None,
+            "prev_gross_margin": _safe_float(m_yoy.get("XSMLL")) if m_yoy else None,
+            "total_assets": total_assets,
+            "total_liab": total_liab,
+            "parent_equity": parent_equity,
+            "monetary_funds": monetary,
+            "cash": cash,
+            "interest_debt": interest_debt,
+            "short_debt": short_debt,
+            "has_debt_detail": has_debt_detail,
+            "has_full_balance": is_full_f10,
+            "goodwill": goodwill,
+            "receivables": receivables,
+            "receivables_yoy": receivables_yoy,
+            "inventory": inventory,
+            "inventory_yoy": inventory_yoy,
+            "other_rece": other_rece,
+            "other_rece_yoy": other_rece_yoy,
+            "prepayment": prepayment,
+            "prepayment_yoy": prepayment_yoy,
+            "cip": cip,
+            "prev_cip": prev_cip,
+            "fixed_asset": fixed_asset,
+            "opex_ratio": opex_ratio,
+            "prev_opex_ratio": prev_opex_ratio,
+            "sga_ratio": sga_ratio,
+            "prev_sga_ratio": prev_sga_ratio,
+            "rd_ratio": rd_ratio,
+            "impairment_loss": impairment_loss,
+            "interest_expense": _safe_float(i0.get("FE_INTEREST_EXPENSE")) if i0 else None,
+            "interest_income": _safe_float(i0.get("FE_INTEREST_INCOME")) if i0 else None,
+            "ocf": ocf,
+            "capex": capex,
+            "fcf": fcf,
+            "actual_controller": actual_controller,
+            "controlling_shareholder": controlling_shareholder,
+            "controller_ratio": controller_ratio,
+        })
+
+    # Annual net profit & EPS history for real annual dividend payout ratio
+    annual_profit_by_yr: dict[str, float] = {}
+    annual_eps_by_yr: dict[str, float] = {}
+    for mr in main_rows:
+        rdt = str(mr.get("REPORT_DATE", ""))[:10]
+        if rdt.endswith("-12-31"):
+            yr = rdt[:4]
+            pv = _safe_float(mr.get("PARENTNETPROFIT"))
+            ev = _safe_float(mr.get("EPSJB"))
+            if pv is not None:
+                annual_profit_by_yr[yr] = pv
+            if ev is not None:
+                annual_eps_by_yr[yr] = ev
+
+    # 2. TTM Dividends & Annual Payout Ratio (trailing 380d ex-dividend sum, or latest fiscal year >= 2025)
     try:
         q = urllib.parse.urlencode({
             "reportName": "RPT_SHAREBONUS_DET",
-            "columns": "REPORT_DATE,PRETAX_BONUS_RMB,EX_DIVIDEND_DATE,ASSIGN_PROGRESS",
+            "columns": "REPORT_DATE,PRETAX_BONUS_RMB,EX_DIVIDEND_DATE,ASSIGN_PROGRESS,TOTAL_SHARES",
             "filter": f'(SECUCODE="{sc}")',
-            "pageSize": 8,
+            "pageSize": 10,
             "sortColumns": "REPORT_DATE",
             "sortTypes": "-1",
         })
         rows = (json.loads(_http_get(f"{EM_WEB_URL}?{q}", timeout=10.0, retries=2)).get("result") or {}).get("data") or []
         now_utc = datetime.now(timezone.utc)
         cutoff_ex = (now_utc - timedelta(days=380)).strftime("%Y-%m-%d")
-        min_rep_yr = str(now_utc.year - 1)  # Only count dividends from current or prior fiscal year
+        min_rep_yr = str(now_utc.year - 1)
         ttm_per10 = 0.0
-        by_year: dict[str, float] = {}
+        by_year_per10: dict[str, float] = {}
+        cash_by_yr: dict[str, float] = {}
         for r in rows:
+            prog = str(r.get("ASSIGN_PROGRESS") or "")
+            if "不分配" in prog:
+                continue
             amt = _safe_float(r.get("PRETAX_BONUS_RMB"))
             if not amt or amt <= 0:
                 continue
             ex_dt = str(r.get("EX_DIVIDEND_DATE") or "")[:10]
             rep_dt = str(r.get("REPORT_DATE") or "")[:10]
             rep_yr = rep_dt[:4]
+            shares = _safe_float(r.get("TOTAL_SHARES"))
             if ex_dt and ex_dt >= cutoff_ex:
                 ttm_per10 += amt
-            if rep_yr >= min_rep_yr:
-                by_year[rep_yr] = by_year.get(rep_yr, 0.0) + amt
-        # Prefer trailing 380d ex-dividend sum; fall back to latest complete fiscal year (e.g. 2025) if higher/only one
-        prior_full = by_year.get(min_rep_yr, 0.0)
+            if len(rep_yr) == 4:
+                by_year_per10[rep_yr] = by_year_per10.get(rep_yr, 0.0) + amt
+                if shares and shares > 0:
+                    cash_by_yr[rep_yr] = cash_by_yr.get(rep_yr, 0.0) + (amt / 10.0) * shares
+
+        prior_full = by_year_per10.get(min_rep_yr, 0.0)
         chosen = ttm_per10 if ttm_per10 > 0 else prior_full
-        # If TTM only captured a single small interim payout while prior full year had interim+final, use max(ttm, prior_full)
         if prior_full > chosen * 1.35:
             chosen = prior_full
         if chosen > 0:
             fin_out["ttm_dps"] = round(chosen / 10.0, 4)
+
+        # Compute annual payout ratio for latest profitable annual year
+        for yr in sorted(annual_profit_by_yr.keys(), reverse=True):
+            prof = annual_profit_by_yr[yr]
+            if prof <= 0:
+                continue
+            if yr in cash_by_yr and cash_by_yr[yr] > 0:
+                fin_out["payout_ratio"] = round(min(200.0, (cash_by_yr[yr] / prof) * 100.0), 1)
+                fin_out["payout_year"] = yr
+                break
+            if yr in by_year_per10 and yr in annual_eps_by_yr and annual_eps_by_yr[yr] > 0:
+                fin_out["payout_ratio"] = round(min(200.0, ((by_year_per10[yr] / 10.0) / annual_eps_by_yr[yr]) * 100.0), 1)
+                fin_out["payout_year"] = yr
+                break
     except Exception:
         pass
 
@@ -365,7 +627,7 @@ def _fetch_f10_one(code: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     return code, fin_out, holders_out
 
 
-def fetch_f10_and_holders(codes: list[str], max_workers: int = 6) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def fetch_f10_and_holders(codes: list[str], max_workers: int = 8) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     fin_map: dict[str, dict[str, Any]] = {}
     holders_map: dict[str, dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as pool:

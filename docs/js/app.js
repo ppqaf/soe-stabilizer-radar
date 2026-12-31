@@ -45,6 +45,15 @@ const state = {
   verifierClearBackup: null,
   tokenClearArmed: false,
   openStockCode: null,
+  auditSim: {
+    simulateMode: false,
+    factorOverrides: {},
+    fraudOverrides: {},
+    expanded: {},
+    showWaccBasis: false,
+    showScanScope: false,
+    lastScore: null,
+  },
 };
 
 let stockSheetCtrl = null;
@@ -246,6 +255,9 @@ async function syncDirectLiveQuotes() {
       }
       if (s.dps && s.dps > 0) {
         s.dy_pct = Number(((s.dps / s.price) * 100).toFixed(2));
+        if (s.audit && s.audit.cn30y_yield != null) {
+          s.audit.spread_30y = Number((s.dy_pct - s.audit.cn30y_yield).toFixed(2));
+        }
       }
       // Recalculate derived CAS 33, spread, 5% debt buyback live!
       s.cas33_pct = calcCas33Pct(s.pb);
@@ -1131,73 +1143,310 @@ function selectVerifierStock(stock, rerender = true) {
 }
 
 // =========================================================================
-// DRAGGABLE STOCK DETAIL SHEET (+ Collapsible Stress-Test Sliders)
+// DRAGGABLE STOCK DETAIL SHEET (csn100a-pwa Audit Parity + SOE Dividend Craft)
 // =========================================================================
+function computeAuditView(s) {
+  const a = s.audit;
+  if (!a) return null;
+  const sim = state.auditSim;
+
+  const effFactors = (a.factors || []).map((f) => ({
+    ...f,
+    effPassed: sim.factorOverrides[f.id] !== undefined ? Boolean(sim.factorOverrides[f.id]) : Boolean(f.passed),
+  }));
+  const effFrauds = (a.frauds || []).map((f) => ({
+    ...f,
+    effTriggered: sim.fraudOverrides[f.id] !== undefined ? Boolean(sim.fraudOverrides[f.id]) : Boolean(f.triggered),
+  }));
+
+  const rawScore = effFactors.reduce((sum, f) => sum + (f.effPassed ? f.weight : 0), 0);
+  const passCount = effFactors.filter((f) => f.effPassed).length;
+  const missed = effFactors.filter((f) => !f.effPassed).map((f) => f.title);
+  const triggeredLabels = effFrauds.filter((f) => f.effTriggered).map((f) => f.label);
+  const redCount = triggeredLabels.length;
+  const sp = a.roic_spread;
+  const hasFirewall = (s.firewall_reasons || []).length > 0;
+
+  let score = rawScore;
+  let level = 'safe';
+  let pill = '安全过关 · 质地扎实';
+  let title = '基本面六要素达标且无造假红灯';
+  let advice = a.verdict_advice;
+
+  if (redCount > 0) {
+    score = 0;
+    level = 'danger';
+    pill = '触发造假红灯 · 一票否决';
+    title = '存在财务排雷红灯，严禁向下补仓';
+    advice = `触发红灯（${triggeredLabels.join('、')}）。无论破净多便宜都应先核实公告与财报细节，绝不盲目抄底。`;
+  } else if (hasFirewall) {
+    level = 'danger';
+    pill = '防火墙隔离 · 非实业稳市池';
+    title = '触发监管管辖或银行60bp风控隔离';
+    advice = `${s.firewall_reasons[0]}。财务体检得分 ${rawScore}/100，仅供参考对照，不混入国资委回购注销事件池。`;
+  } else if (rawScore < 70 || (sp != null && sp <= -0.3)) {
+    level = 'warning';
+    pill = '体检偏弱 · 谨慎看待';
+    title = '基本面或赚钱效率未过安全线';
+    const missStr = missed.length ? `（未达标：${missed.join('、')}）` : '';
+    const spStr = sp != null && sp <= -0.3 ? `，且${a.roic_source || '回报率'}跑输资金成本` : '';
+    advice = `得分 ${rawScore}/100${missStr}${spStr}。建议结合负债红线剔除或行业盈利拐点右侧观察，不宜越跌越补。`;
+  } else if (sp != null && sp < 0.3) {
+    level = 'warning';
+    pill = '基本面尚可 · 回报打平';
+    title = '财报稳健但赚钱效率仅与成本打平';
+    advice = `得分 ${rawScore}/100，无造假红灯，但${a.roic_source || '回报率'}与资金成本基本打平（${fmtSigned(sp, 1, '%')}），严守破净与正息差安全边际。`;
+  } else {
+    const spStr = sp != null ? `，赚钱效率跑赢资金成本 +${sp.toFixed(1)}%` : '';
+    advice = `得分 ${rawScore}/100${spStr}，财报健康无红灯，具备央企红利长期跟踪与分批配置底气。`;
+  }
+
+  const hasOverrides =
+    Object.keys(sim.factorOverrides).length > 0 || Object.keys(sim.fraudOverrides).length > 0;
+
+  return { effFactors, effFrauds, score, passCount, redCount, level, pill, title, advice, hasOverrides };
+}
+
 function openStockDetail(code) {
   const s = state.stockMap.get(code);
   if (!s) return;
   state.openStockCode = code;
+  state.auditSim = {
+    simulateMode: false,
+    factorOverrides: {},
+    fraudOverrides: {},
+    expanded: {},
+    showWaccBasis: false,
+    showScanScope: false,
+    lastScore: s.audit?.score ?? null,
+  };
   renderStockSheet(code);
+  document.getElementById('stock-sheet-body')?.scrollTo({ top: 0 });
   stockSheetCtrl.open();
 }
 
 function renderStockSheet(code) {
   const s = state.stockMap.get(code);
+  const head = document.getElementById('stock-sheet-head');
   const body = document.getElementById('stock-sheet-body');
-  if (!s || !body) return;
+  if (!s || !body || !head) return;
 
   const bb = s.buyback;
+  const a = s.audit;
+  const computed = computeAuditView(s);
+  const sim = state.auditSim;
   const poolObj = state.data.pools.find((p) => p.id === s.pool_id);
   const freshLabel =
     s.freshness.quote === 'live'
       ? `直连实时 ${state.liveSyncedAt}`
       : `盘后快照 ${s.trade_date || state.data.meta.latest_trade_date}`;
 
-  body.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
-      <div>
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          <h2 id="sheet-stock-title" style="margin:0; font-size:21px; font-weight:750; letter-spacing:-0.02em;">${esc(s.name)}</h2>
-          <span class="stock-code num" style="font-size:13px;">${esc(s.code)}</span>
-          <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
+  const ownLabel =
+    s.regulator === 'sasac'
+      ? '国资委央企'
+      : s.regulator === 'mof_fin'
+      ? '财政部·金融'
+      : s.regulator === 'mof_rail'
+      ? '财政部·国铁'
+      : '中央企业';
+  const isBelowNav = s.pb != null && s.pb > 0 && s.pb < 1.0;
+
+  // --- Sticky Drawer Header (Name, Code, Ownership, 破净 Badge, Live Price & Close) ---
+  head.innerHTML = `
+    <div class="sheet-head-row">
+      <div class="sheet-head-left">
+        <div class="sheet-title-line">
+          <h2 id="sheet-stock-title">${esc(s.name)}</h2>
+          <span class="stock-code num">${esc(s.code)}</span>
+          <span class="own-badge ${s.pool_id === 'firewall' ? 'is-firewall' : ''}">${esc(ownLabel)}</span>
+          ${isBelowNav ? `<span class="pb-badge num" title="${s.bps ? `每股净资产 ¥${s.bps.toFixed(2)}` : '市净率低于1倍'}">破净 ${fmtNum(s.pb, 2, 'x')}</span>` : ''}
         </div>
-        <div class="card-sub" style="margin-top:3px;">${esc(s.group)} · ${esc(s.industry)} · ${esc(poolObj?.name || '')}</div>
+        <div class="sheet-price-line num">
+          <strong class="${s.chg_pct >= 0 ? 'txt-up' : 'txt-down'}">${fmtNum(s.price, 2)}</strong>
+          <span class="chg-pill ${chgClass(s.chg_pct)}">${fmtSigned(s.chg_pct, 2, '%')}</span>
+          <span>PB ${fmtNum(s.pb, 2, 'x')}</span>
+          <span>·</span>
+          <span>${esc(poolObj?.name || s.industry)}</span>
+        </div>
       </div>
-      <div style="text-align:right;" class="num">
-        <div style="font-size:22px; font-weight:750; letter-spacing:-0.02em;">${fmtNum(s.price, 2)}</div>
-        <div class="chg-pill ${chgClass(s.chg_pct)}" style="display:inline-block;">${fmtSigned(s.chg_pct, 2, '%')}</div>
-      </div>
+      <button type="button" id="btn-close-stock-sheet" class="icon-btn pressable" aria-label="关闭体检面板">✕</button>
     </div>
+  `;
+  document.getElementById('btn-close-stock-sheet')?.addEventListener('click', () => stockSheetCtrl.close());
 
-    <div style="display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--text-tertiary);">
-      <span>${esc(freshLabel)} · 财报口径 ${esc(s.report_label)}</span>
-      <span>系统评分 <strong class="num" style="color:var(--text-primary);">${s.score}/100</strong></span>
-    </div>
+  const anomalies = a?.anomalies || [];
+  const scanDims = a?.anomaly_scan_dimensions || [];
+  const spread30y = a?.spread_30y;
+  const cn30y = a?.cn30y_yield ?? state.data.benchmarks?.bonds?.cn30y ?? 1.92;
+  const spread30yLabel =
+    spread30y == null
+      ? '暂缺股息'
+      : spread30y >= 1.5
+      ? '高股息安全垫厚'
+      : spread30y > 0
+      ? '跑赢30Y国债'
+      : spread30y > -1.0
+      ? '略低于30Y国债'
+      : '偏成长低息';
 
-    <!-- Firewall or Red Light Callouts (only appear when triggered!) -->
+  const chevronSvg =
+    '<svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><path d="m6 9 6 6 6-6"></path></svg>';
+
+  body.innerHTML = `
+    <!-- 1. 1-Second Verdict Banner (csn100a-pwa parity + animated score + F10 link) -->
     ${
-      s.firewall_reasons.length
-        ? `<div class="verdict-hero red">
-            <div style="font-weight:700; font-size:14px;">🚫 管辖/风控防火墙硬隔离</div>
-            <div class="verdict-desc">${esc(s.firewall_reasons.join('；'))}</div>
-          </div>`
+      computed && a
+        ? `
+      <div class="audit-verdict-card is-${computed.level}" id="audit-verdict-card">
+        <div class="audit-verdict-top">
+          <div class="audit-verdict-badges">
+            <span class="badge ${computed.level === 'safe' ? 'badge-green' : computed.level === 'danger' ? 'badge-red' : 'badge-amber'}">${esc(computed.pill)}</span>
+            <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
+            ${computed.hasOverrides ? '<span class="badge badge-blue">已模拟微调</span>' : ''}
+          </div>
+          <div class="audit-score-box num">
+            <strong id="audit-score-val">${computed.score}</strong>
+            <span>/100</span>
+          </div>
+        </div>
+        <div class="audit-verdict-title">${esc(computed.title)}</div>
+        <p class="audit-verdict-advice">${esc(computed.advice)}</p>
+        <div class="audit-verdict-foot">
+          <span>${esc(a.source)} · ${esc(a.report_label)}（六要素 ${computed.passCount}/6 · 红灯 ${computed.redCount}/4）</span>
+          <a class="f10-link pressable" href="${esc(a.f10_url)}" target="_blank" rel="noopener noreferrer">东财F10 ↗</a>
+        </div>
+      </div>
+    `
         : ''
     }
+
+    <!-- 1.5 Dark-Cockpit 12-Dimension Anomaly Triage -->
     ${
-      s.red_lights.length
-        ? `<div class="verdict-hero amber">
-            <div style="font-weight:700; font-size:14px;">⚠ 风险预警雷达 (${s.red_lights.length})</div>
-            ${s.red_lights.map((rl) => `<div class="verdict-desc">• <strong>${esc(rl.label)}</strong>：${esc(rl.detail)}</div>`).join('')}
-          </div>`
+      anomalies.length === 0
+        ? `
+      <div class="anomaly-clear-wrap" id="audit-anomaly-section">
+        <button type="button" class="anomaly-clear-bar pressable" id="btn-scan-scope" aria-expanded="${sim.showScanScope}">
+          <span><strong class="txt-ok">✓ 异常提醒：未发现重大异常</strong> <span style="color:var(--text-secondary); font-size:11.5px;">· 已通过 ${scanDims.length || 12} 项财报与央企红利陷阱扫描</span></span>
+          ${chevronSvg}
+        </button>
+        <div class="disclosure-body" id="scan-scope-body" data-open="${sim.showScanScope}">
+          <div class="disclosure-inner">
+            <div class="anomaly-scope-grid">
+              ${scanDims.map((dim) => `<span class="anomaly-scope-chip">✓ ${esc(dim)}</span>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+        : `
+      <div class="audit-section" id="audit-anomaly-section">
+        <div class="audit-section-head">
+          <h3 style="color:${anomalies.some((x) => x.severity === 'critical') ? 'var(--danger)' : 'var(--warn)'};">⚠ 暗舱异常提醒 (${anomalies.length})</h3>
+          <span class="audit-sub-hint">点开看证据与避坑建议</span>
+        </div>
+        ${anomalies
+          .map((an) => {
+            const k = `a-${an.id}`;
+            const open = Boolean(sim.expanded[k]);
+            const bCls = an.severity === 'critical' ? 'badge-red' : an.severity === 'warning' ? 'badge-amber' : 'badge-blue';
+            return `
+              <div class="anomaly-card is-${esc(an.severity)}">
+                <button type="button" class="anomaly-card-btn pressable" data-expand-key="${esc(k)}" aria-expanded="${open}">
+                  <div class="anomaly-card-head">
+                    <span style="font-size:13px; font-weight:650;">${esc(an.title)}</span>
+                    <div class="check-item-right">
+                      <span class="badge ${bCls}">${esc(an.severity_label)}</span>
+                      ${chevronSvg}
+                    </div>
+                  </div>
+                  <div class="anomaly-card-meta num">
+                    <span>${esc(an.category)}</span>
+                    <span>·</span>
+                    <strong style="color:var(--text-primary);">${esc(an.metric)}</strong>
+                  </div>
+                </button>
+                <div class="disclosure-body" data-expand-body="${esc(k)}" data-open="${open}">
+                  <div class="disclosure-inner">
+                    <div class="anomaly-card-body">
+                      <div>${esc(an.evidence)}</div>
+                      <div class="anomaly-tip"><strong>💡 避坑建议：</strong>${esc(an.action_tip)}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+    }
+
+    <!-- 2. Core Dividend, Annual Payout, 30Y Gov Bond Spread & ROIC vs WACC (4-KPI Grid) -->
+    <div class="audit-kpi-grid num" id="audit-dividend-grid">
+      <div class="audit-kpi-card">
+        <div class="metric-k">个股股息率</div>
+        <div class="audit-kpi-val ${s.dy_pct != null && s.dy_pct >= cn30y ? 'txt-up' : ''}">${fmtNum(s.dy_pct, 2, '%')}</div>
+        <div class="metric-s">${s.dps ? `近12月派息 ¥${fmtNum(s.dps, 2)}` : '按最新披露口径'}</div>
+      </div>
+
+      <div class="audit-kpi-card">
+        <div class="metric-k">年度分红率</div>
+        <div class="audit-kpi-val">${a?.payout_ratio != null ? `${fmtNum(a.payout_ratio, 1, '%')}` : '--'}</div>
+        <div class="metric-s">${a?.payout_year ? `${esc(a.payout_year)}年现金分红占净利` : '暂缺完整年度分红'}</div>
+      </div>
+
+      <div class="audit-kpi-card">
+        <div class="metric-k">较30Y中债利差</div>
+        <div class="audit-kpi-val ${spread30y != null ? (spread30y > 0 ? 'txt-up' : 'txt-down') : ''}">${fmtSigned(spread30y, 2, '%')}</div>
+        <div class="metric-s" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">30Y ${fmtNum(cn30y, 2, '%')} · ${esc(spread30yLabel)}</div>
+      </div>
+
+      <button type="button" class="audit-kpi-card is-clickable pressable" id="btn-wacc-basis" aria-expanded="${sim.showWaccBasis}">
+        <div class="metric-k" style="display:flex; align-items:center; justify-content:space-between;">
+          <span>赚钱效率 vs 成本</span>
+          ${chevronSvg}
+        </div>
+        <div class="audit-kpi-val ${a?.roic_spread != null ? (a.roic_spread >= 0.3 ? 'txt-up' : a.roic_spread <= -0.3 ? 'txt-down' : '') : ''}">
+          ${a?.roic != null ? `${fmtNum(a.roic, 1, '%')}` : '--'}<span class="audit-wacc-small"> / ${fmtNum(a?.wacc, 1, '%')}</span>
+        </div>
+        <div class="metric-s">${a?.roic_spread != null ? `${esc(a.roic_source)} 较成本 ${fmtSigned(a.roic_spread, 1, '%')}` : `估算WACC ${fmtNum(a?.wacc, 1, '%')}`}</div>
+      </button>
+    </div>
+
+    ${
+      a?.wacc_basis
+        ? `
+      <div class="disclosure-body" id="wacc-basis-body" data-open="${sim.showWaccBasis}" style="margin-top:-6px;">
+        <div class="disclosure-inner">
+          <div class="audit-wacc-note">${esc(a.wacc_basis)}</div>
+        </div>
+      </div>
+    `
         : ''
     }
 
-    <!-- 6-Stage Express Rail inside Sheet -->
-    <div class="card" style="padding:13px 14px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <span class="card-title" style="font-size:13.5px;">回购增持六级进度</span>
+    <!-- 2.5 SOE Dividend & Stabilizer Enrichment (1.0% Re-lending, CAS 33, 6-Stage Buyback & Stress Sliders) -->
+    <div class="card" style="padding:13px 14px; display:flex; flex-direction:column; gap:10px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <span class="card-title" style="font-size:13.5px;">央企稳市套利 &amp; 六级回购进度</span>
         <span class="badge ${bb.stage >= 3 ? 'badge-green' : 'badge-gray'}">${esc(bb.stage_label)}</span>
       </div>
+
+      <div class="macro-pills-row num" style="border-top:none; padding-top:0;">
+        <div class="macro-mini">
+          <div class="macro-mini-label">1.6%专贷息差</div>
+          <div class="macro-mini-val ${s.spread_bp != null && s.spread_bp >= 200 ? 'txt-ok' : ''}">${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+        </div>
+        <div class="macro-mini">
+          <div class="macro-mini-label">CAS 33 资本公积</div>
+          <div class="macro-mini-val ${s.cas33_pct != null && s.cas33_pct > 0 ? 'txt-ok' : s.cas33_pct < 0 ? 'txt-danger' : ''}">${fmtSigned(s.cas33_pct, 1, '%')}</div>
+        </div>
+        <div class="macro-mini">
+          <div class="macro-mini-label">5%注销 ΔBVPS</div>
+          <div class="macro-mini-val">${fmtSigned(s.delta_bvps_5pct, 2, '%')}</div>
+        </div>
+      </div>
+
       <div class="stage-rail">
         ${STAGE_SHORT.map((lbl, idx) => {
           const num = idx + 1;
@@ -1207,60 +1456,140 @@ function renderStockSheet(code) {
           return `<div class="stage-step ${done ? `done ${tone}` : ''} ${cur ? 'current' : ''}"><div class="stage-bar"></div><div class="stage-step-lbl">${lbl}</div></div>`;
         }).join('')}
       </div>
+
+      <div class="thermo-foot num">
+        <span>真实流通 ${fmtNum(s.true_float_mcap_yi, 0, '亿')} (锁仓${(s.lockup_ratio * 100).toFixed(0)}%) · 1.5%需买 ${s.true_float_mcap_yi ? (s.true_float_mcap_yi * 0.015).toFixed(2) : '--'}亿</span>
+        <span>3年FCF还本 ${s.fcf_cover_x != null ? `${s.fcf_cover_x}x` : '--'}</span>
+      </div>
+
       ${
         bb.stage > 0
-          ? `<div class="thermo-foot num" style="margin-top:8px;">
+          ? `<div class="thermo-foot num" style="padding-top:6px; border-top:0.5px solid var(--border);">
               <span>用途：${esc(bb.purpose_label)} · 支撑度 ${bb.free_float_support_pct != null ? `${bb.free_float_support_pct}%` : '--'}</span>
-              <span>实买均价 ${bb.avg_buy_price != null ? `${bb.avg_buy_price}元` : '--'}</span>
+              <span>实买均价 ${bb.avg_buy_price != null ? `¥${bb.avg_buy_price}` : '--'}</span>
             </div>`
-          : `<div class="card-sub" style="margin-top:7px;">当前暂无存续期回购/增持预案；系统将在盘后公告高峰自动监听晋级。</div>`
+          : ''
       }
     </div>
 
-    <!-- Core 2x3 Quantitative Metrics Grid -->
-    <div class="metric-grid-2 num">
-      <div class="metric-box">
-        <div class="metric-k">市净率 PB · CAS 33增厚</div>
-        <div class="metric-v ${s.pb != null && s.pb < 1 ? 'txt-ok' : ''}">${fmtNum(s.pb, 2, 'x')}</div>
-        <div class="metric-s">集团增持调增 ${fmtSigned(s.cas33_pct, 1, '%')}</div>
+    <!-- 3. Core Supply/Demand & Business Logic -->
+    ${
+      a?.business
+        ? `
+      <div class="audit-section" id="audit-business-logic">
+        <div class="audit-section-head">
+          <h3>核心供需与商业逻辑</h3>
+          <span class="audit-sub-hint num">${esc(s.industry)} · PE ${fmtNum(s.pe, 1, 'x')} · 区间超额 ${fmtSigned(s.excess_0717_pp ?? s.excess_6m_pp, 1, 'pp')}</span>
+        </div>
+        <div class="biz-card">
+          <div class="biz-row"><span class="biz-tag">实际控制</span><p>${esc(a.business.ownership_summary)}</p></div>
+          <div class="biz-row"><span class="biz-tag">需求驱动</span><p>${esc(a.business.demand)}</p></div>
+          <div class="biz-row"><span class="biz-tag">供给壁垒</span><p>${esc(a.business.supply)}</p></div>
+          <div class="biz-row"><span class="biz-tag">商业闭环</span><p>${esc(a.business.model)}</p></div>
+          ${s.note ? `<div class="biz-row"><span class="biz-tag">底表备注</span><p>${esc(s.note)}</p></div>` : ''}
+        </div>
       </div>
-      <div class="metric-box">
-        <div class="metric-k">股息率 · 税前正息差</div>
-        <div class="metric-v ${s.spread_bp != null && s.spread_bp >= 200 ? 'txt-ok' : ''}">${fmtNum(s.dy_pct, 2, '%')}</div>
-        <div class="metric-s">较1.60%专贷 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-k">5%举债注销 ΔBVPS / ΔEPS</div>
-        <div class="metric-v">${fmtSigned(s.delta_bvps_5pct, 2, '%')}</div>
-        <div class="metric-s">税前EPS ${fmtSigned(s.delta_eps_pre_5pct, 2, '%')} · 税盾 ${fmtSigned(s.delta_eps_post_5pct, 2, '%')}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-k">资产负债率 (警戒 ${s.debt_line}%)</div>
-        <div class="metric-v ${s.debt_ratio >= s.debt_line ? 'txt-warn' : ''}">${fmtNum(s.debt_ratio, 1, '%')}</div>
-        <div class="metric-s">${s.debt_ratio >= 64 && s.debt_ratio <= 74 ? '卡位红线·考核剔除受益' : s.debt_ratio > 75 ? '高杠杆·看收现比' : '稳健区间'}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-k">真实自由流通盘 (锁仓 ${(s.lockup_ratio * 100).toFixed(0)}%)</div>
-        <div class="metric-v">${fmtNum(s.true_float_mcap_yi, 0, '亿')}</div>
-        <div class="metric-s">1.5%支撑需买 ${s.true_float_mcap_yi ? (s.true_float_mcap_yi * 0.015).toFixed(2) : '--'}亿</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-k">区间超额 (较沪深300)</div>
-        <div class="metric-v ${s.excess_0717_pp > 30 ? 'txt-warn' : ''}">${fmtSigned(s.excess_0717_pp ?? s.excess_6m_pp, 1, 'pp')}</div>
-        <div class="metric-s">3年FCF还本 ${s.fcf_cover_x != null ? `${s.fcf_cover_x}x` : '--'} (≥1.0x)</div>
-      </div>
-    </div>
+    `
+        : ''
+    }
 
-    ${s.note ? `<div class="context-banner"><strong>投研底表备注：</strong>${esc(s.note)}</div>` : ''}
+    <!-- 4. Four Financial Fraud Red Flags (一票否决) -->
+    ${
+      computed
+        ? `
+      <div class="audit-section" id="audit-fraud-section">
+        <div class="audit-section-head">
+          <h3 style="color:${computed.redCount > 0 ? 'var(--danger)' : 'inherit'};">造假排雷四红灯</h3>
+          <span class="audit-sub-hint">中任意一条一票否决 · 点任意项看明细</span>
+        </div>
+        <div class="check-list">
+          ${computed.effFrauds
+            .map((f) => {
+              const k = `r-${f.id}`;
+              const open = Boolean(sim.expanded[k]);
+              const bCls = f.effTriggered ? 'badge-red' : f.status === 'info' ? 'badge-gray' : 'badge-green';
+              const bTxt = f.effTriggered ? '触发红灯' : f.status === 'info' ? '未披露' : '安全';
+              return `
+                <div class="check-item ${f.effTriggered ? 'is-danger' : ''}">
+                  <div class="check-item-row">
+                    <span class="sim-check-slot ${sim.simulateMode ? 'is-shown' : ''}">
+                      <input type="checkbox" data-sim-fraud="${esc(f.id)}" ${f.effTriggered ? 'checked' : ''} aria-label="模拟切换 ${esc(f.label)}" />
+                    </span>
+                    <button type="button" class="check-item-btn pressable" data-expand-key="${esc(k)}" aria-expanded="${open}">
+                      <div class="check-item-title">
+                        <span class="${f.effTriggered ? 'txt-danger' : 'txt-ok'}">${f.effTriggered ? '✕' : '✓'}</span>
+                        <span>${esc(f.title)}</span>
+                      </div>
+                      <div class="check-item-right">
+                        <span class="badge ${bCls}">${esc(bTxt)}</span>
+                        ${chevronSvg}
+                      </div>
+                    </button>
+                  </div>
+                  <div class="disclosure-body" data-expand-body="${esc(k)}" data-open="${open}">
+                    <div class="disclosure-inner">
+                      <div class="check-item-reason">${esc(f.reason)}</div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
 
-    <!-- Collapsible Interactive Stress-Test Drawer (hidden until tapped!) -->
+      <!-- 5. Six Fundamental Safety Factors (满100分 · 70分过关) -->
+      <div class="audit-section" id="audit-factors-section">
+        <div class="audit-section-head">
+          <h3>基本面六要素体检</h3>
+          <span class="audit-sub-hint">满100分 · 70分以上过关</span>
+        </div>
+        <div class="check-list">
+          ${computed.effFactors
+            .map((f) => {
+              const k = `f-${f.id}`;
+              const open = Boolean(sim.expanded[k]);
+              const bCls = f.effPassed ? 'badge-green' : f.status === 'info' ? 'badge-gray' : 'badge-amber';
+              return `
+                <div class="check-item ${!f.effPassed ? 'is-warn' : ''}">
+                  <div class="check-item-row">
+                    <span class="sim-check-slot ${sim.simulateMode ? 'is-shown' : ''}">
+                      <input type="checkbox" data-sim-factor="${esc(f.id)}" ${f.effPassed ? 'checked' : ''} aria-label="模拟切换 ${esc(f.title)}" />
+                    </span>
+                    <button type="button" class="check-item-btn pressable" data-expand-key="${esc(k)}" aria-expanded="${open}">
+                      <div class="check-item-title">
+                        <span class="${f.effPassed ? 'txt-ok' : 'txt-warn'}">${f.effPassed ? '✓' : '!'}</span>
+                        <span>${esc(f.title)} <small class="check-rule-sub">(${esc(f.short_rule)})</small></span>
+                      </div>
+                      <div class="check-item-right">
+                        <span class="badge ${bCls}">${esc(f.badge)}</span>
+                        ${chevronSvg}
+                      </div>
+                    </button>
+                  </div>
+                  <div class="disclosure-body" data-expand-body="${esc(k)}" data-open="${open}">
+                    <div class="disclosure-inner">
+                      <div class="check-item-reason">${esc(f.reason)}</div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    <!-- 6. Collapsible Interactive Stress-Test Drawer (hidden until tapped) -->
     <div>
       <button class="disclosure-trigger pressable" type="button" id="stress-toggle" aria-expanded="false">
         <div>
           <div class="card-title" style="font-size:14px;">滑块推演与周期现金流压测</div>
-          <div class="card-sub">拖动 PB、举债注销比例与周期FCF景气乘数，实时看红灯切换</div>
+          <div class="card-sub">拖动 PB、举债注销比例与周期FCF景气乘数，实时验算还本安全</div>
         </div>
-        <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="m6 9 6 6 6-6"></path></svg>
+        ${chevronSvg}
       </button>
       <div class="disclosure-body" id="stress-body" data-open="false">
         <div class="disclosure-inner">
@@ -1285,7 +1614,7 @@ function renderStockSheet(code) {
       </div>
     </div>
 
-    <!-- Recent Exchange Notices -->
+    <!-- 7. Recent Exchange Notices -->
     ${
       bb.recent_notices?.length
         ? `<div class="card" style="padding:13px 14px;">
@@ -1306,8 +1635,79 @@ function renderStockSheet(code) {
         : ''
     }
 
-    <button class="btn-secondary pressable" type="button" id="send-to-verifier-btn">带入「3秒排雷」验算突发公告</button>
+    <!-- Footer: Subtle Optional Manual Simulation Toggle + Send to 3s Verifier -->
+    <div class="audit-drawer-footer">
+      <button type="button" id="btn-toggle-simulate" class="pill-btn pressable ${sim.simulateMode ? 'active' : ''}">
+        ${sim.simulateMode ? '退出模拟纠正' : '手动模拟纠正'}
+      </button>
+      ${
+        computed?.hasOverrides
+          ? `<button type="button" id="btn-restore-audit" class="pill-btn active-gold pressable">恢复系统判断</button>`
+          : ''
+      }
+      <button type="button" id="send-to-verifier-btn" class="pill-btn pressable" style="margin-left:auto;">带入3秒排雷 ↗</button>
+    </div>
   `;
+
+  // Smooth score tween if score changed during manual simulation
+  if (computed) {
+    const scoreEl = document.getElementById('audit-score-val');
+    if (sim.lastScore != null && sim.lastScore !== computed.score) {
+      tweenNumber(scoreEl, sim.lastScore, computed.score, (v) => String(Math.round(v)), 280);
+    }
+    sim.lastScore = computed.score;
+  }
+
+  // Bind WACC basis & Scan scope toggles
+  document.getElementById('btn-wacc-basis')?.addEventListener('click', (e) => {
+    sim.showWaccBasis = !sim.showWaccBasis;
+    e.currentTarget.setAttribute('aria-expanded', String(sim.showWaccBasis));
+    document.getElementById('wacc-basis-body')?.setAttribute('data-open', String(sim.showWaccBasis));
+  });
+
+  document.getElementById('btn-scan-scope')?.addEventListener('click', (e) => {
+    sim.showScanScope = !sim.showScanScope;
+    e.currentTarget.setAttribute('aria-expanded', String(sim.showScanScope));
+    document.getElementById('scan-scope-body')?.setAttribute('data-open', String(sim.showScanScope));
+  });
+
+  // Bind expandable rows (anomalies, frauds, factors) in place for zero-jank spring reveal
+  body.querySelectorAll('[data-expand-key]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.expandKey;
+      const next = !sim.expanded[k];
+      sim.expanded[k] = next;
+      btn.setAttribute('aria-expanded', String(next));
+      body.querySelector(`[data-expand-body="${CSS.escape(k)}"]`)?.setAttribute('data-open', String(next));
+    });
+  });
+
+  // Bind manual simulation toggles
+  document.getElementById('btn-toggle-simulate')?.addEventListener('click', () => {
+    sim.simulateMode = !sim.simulateMode;
+    renderStockSheet(code);
+  });
+
+  document.getElementById('btn-restore-audit')?.addEventListener('click', () => {
+    sim.factorOverrides = {};
+    sim.fraudOverrides = {};
+    renderStockSheet(code);
+    showToast('已恢复系统体检判断', null, null, 1800);
+  });
+
+  body.querySelectorAll('[data-sim-fraud]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      sim.fraudOverrides[e.target.dataset.simFraud] = e.target.checked;
+      renderStockSheet(code);
+    });
+  });
+
+  body.querySelectorAll('[data-sim-factor]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      sim.factorOverrides[e.target.dataset.simFactor] = e.target.checked;
+      renderStockSheet(code);
+    });
+  });
 
   bindDisclosure('stress-toggle', 'stress-body');
   bindStressSliders(s);

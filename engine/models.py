@@ -258,6 +258,9 @@ def classify_announcement_text(text: str) -> dict[str, Any]:
     }
 
 
+from .audit import evaluate_soe_safety_audit
+
+
 def evaluate_stock(
     meta: dict[str, Any],
     quote: dict[str, Any] | None,
@@ -267,6 +270,8 @@ def evaluate_stock(
     kline_perf: dict[str, Any] | None,
     holders_info: dict[str, Any] | None,
     cn10y: float = 1.55,
+    cn30y: float = 1.92,
+    six_nets_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Combine L1-L5 data into a unified stock evaluation record with dynamic pool routing,
     3-red-light radar, 6-stage buyback state machine, and CAS 33/debt-buyback metrics.
@@ -426,6 +431,24 @@ def evaluate_stock(
         is_stalled=stage_info["is_stalled"],
     )
 
+    # Full csn100a-parity + SOE-dividend enriched safety audit
+    audit = evaluate_soe_safety_audit(
+        meta=meta,
+        fin=fin or {},
+        price=price,
+        ann_vol_60d=(kline_perf or {}).get("ann_vol_60d"),
+        cn10y=cn10y,
+        cn30y=cn30y,
+        pb=pb,
+        dy_pct=dy_pct,
+        buyback=stage_info,
+        fcf_cover_x=fcf_cover_x,
+        excess_0717_pp=eff_excess,
+        firewall_reasons=firewall_reasons,
+        platform_tag=platform_tag,
+        six_nets_map=six_nets_map or {},
+    )
+
     # Data freshness tags
     freshness = {
         "quote": "eod" if trade_date else "baseline",
@@ -491,6 +514,7 @@ def evaluate_stock(
         "firewall_reasons": firewall_reasons,
         "note": meta.get("note", ""),
         "freshness": freshness,
+        "audit": audit,
     }
 
 

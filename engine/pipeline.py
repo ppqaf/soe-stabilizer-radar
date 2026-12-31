@@ -67,6 +67,8 @@ def run_pipeline() -> dict[str, Any]:
     quotes = fetch_tencent_quotes(codes + BENCHMARK_SYMBOLS)
     bonds = fetch_china_bond_yields()
     cn10y = float(bonds.get("cn10y") or 1.55)
+    cn30y = float(bonds.get("cn30y") or 1.92)
+    six_nets_map = {n["id"]: n["name"] for n in policy["six_nets"]}
     perf_map = fetch_relative_performance(codes)
     fin_map, holders_map = fetch_f10_and_holders(codes)
     buybacks_map, market_bb_stats = fetch_eastmoney_buybacks(codes)
@@ -96,6 +98,8 @@ def run_pipeline() -> dict[str, Any]:
             kline_perf=perf_map.get(code),
             holders_info=holders_map.get(code),
             cn10y=cn10y,
+            cn30y=cn30y,
+            six_nets_map=six_nets_map,
         )
 
         # Diff against previous persisted state (or doc baseline on first run)

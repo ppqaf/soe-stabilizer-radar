@@ -137,5 +137,97 @@ class TestAnnouncementParserAndRouting(unittest.TestCase):
         self.assertTrue(any(rl["type"] == "overheated" for rl in hot["red_lights"]))
 
 
+class TestSafetyAudit(unittest.TestCase):
+    def test_six_factor_and_fraud_veto(self) -> None:
+        from engine.audit import evaluate_soe_safety_audit
+
+        clean = evaluate_soe_safety_audit(
+            meta={"code": "600970", "name": "中材国际", "group": "中国建材集团", "regulator": "sasac", "industry": "专业工程", "six_nets": ["water"], "debt_line": 65},
+            fin={
+                "ok": True,
+                "report_label": "2026三季报",
+                "debt_ratio": 55.0,
+                "cash": 120e8,
+                "monetary_funds": 110e8,
+                "interest_debt": 50e8,
+                "short_debt": 20e8,
+                "has_debt_detail": True,
+                "has_full_balance": True,
+                "total_assets": 500e8,
+                "parent_equity": 200e8,
+                "goodwill": 5e8,
+                "ocf": 26e8,
+                "capex": 5e8,
+                "fcf": 21e8,
+                "opex_ratio": 10.5,
+                "prev_opex_ratio": 10.2,
+                "sga_ratio": 6.5,
+                "prev_sga_ratio": 6.4,
+                "rd_ratio": 4.0,
+                "net_profit": 20e8,
+                "net_profit_yoy": 8.0,
+                "deduct_profit": 19e8,
+                "deduct_profit_yoy": 7.5,
+                "rev_yoy": 6.0,
+                "roic": 11.2,
+                "payout_ratio": 52.0,
+                "payout_year": "2025",
+            },
+            price=8.0,
+            ann_vol_60d=24.0,
+            cn10y=1.56,
+            cn30y=1.92,
+            pb=0.90,
+            dy_pct=6.0,
+            buyback={"stage": 3, "dilution_flags": [], "is_stalled": False},
+            fcf_cover_x=3.2,
+            excess_0717_pp=5.0,
+            firewall_reasons=[],
+            platform_tag="诚通持股3.30%",
+            six_nets_map={"water": "水网"},
+        )
+        self.assertEqual(clean["score"], 100)
+        self.assertEqual(clean["level"], "safe")
+        self.assertEqual(clean["red_count"], 0)
+        self.assertAlmostEqual(clean["spread_30y"], 4.08, places=2)
+        self.assertEqual(len(clean["factors"]), 6)
+        self.assertEqual(len(clean["frauds"]), 4)
+        self.assertEqual(len(clean["anomalies"]), 0)
+
+        # Trigger存贷双高 fraud veto -> score must immediately drop to 0
+        fraud = evaluate_soe_safety_audit(
+            meta={"code": "600999", "name": "样本", "group": "集团", "regulator": "sasac", "industry": "工业", "six_nets": [], "debt_line": 65},
+            fin={
+                "ok": True,
+                "total_assets": 100e8,
+                "monetary_funds": 35e8,
+                "cash": 35e8,
+                "interest_debt": 30e8,
+                "has_debt_detail": True,
+                "interest_expense": 2.0e8,
+                "interest_income": 0.4e8,
+                "debt_ratio": 50.0,
+                "payout_ratio": 125.0,
+            },
+            price=10.0,
+            ann_vol_60d=25.0,
+            cn10y=1.56,
+            cn30y=1.92,
+            pb=0.85,
+            dy_pct=5.0,
+            buyback={"stage": 0, "dilution_flags": [], "is_stalled": False},
+            fcf_cover_x=0.5,
+            excess_0717_pp=0.0,
+            firewall_reasons=[],
+            platform_tag="",
+            six_nets_map={},
+        )
+        self.assertEqual(fraud["score"], 0)
+        self.assertEqual(fraud["level"], "danger")
+        self.assertEqual(fraud["red_count"], 1)
+        self.assertTrue(any(a["id"] == "payout_over100" for a in fraud["anomalies"]))
+        self.assertTrue(any(a["id"] == "fcf_cover_low" for a in fraud["anomalies"]))
+
+
 if __name__ == "__main__":
     unittest.main()
