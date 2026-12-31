@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soe-radar-v1.1.0';
+const CACHE_NAME = 'soe-radar-v1.2.1';
 const APP_SHELL = [
   './',
   './index.html',
@@ -41,7 +41,7 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => (await caches.match(event.request)) || new Response('{"error":"offline"}', { status: 503, headers: { 'Content-Type': 'application/json' } }))
     );
     return;
   }

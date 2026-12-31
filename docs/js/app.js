@@ -31,9 +31,15 @@ const STAGE_SHORT = ['1提议', '2预案', '3签约', '4实买', '5买完', '6�
 const state = {
   data: null,
   stockMap: new Map(),
+  auditShardCache: new Map(),
   activeTab: 'triage',
   activePool: 'core_benefit',
   activeSixNet: null,
+  ownFilter: 'all',
+  onlyBelowNav: false,
+  poolLimit: 60,
+  fwLimit: 40,
+  trackerLimit: 50,
   searchQuery: '',
   trackerFilter: 'all',
   liveSyncedAt: null,
@@ -212,11 +218,27 @@ function loadTencentBatch(symbols) {
   });
 }
 
-async function syncDirectLiveQuotes() {
+async function syncDirectLiveQuotes(targetCodes = null) {
   if (!state.data) return 0;
   const stocks = state.data.stocks || [];
-  const syms = stocks.map((s) => tencentSym(s.code));
-  const benchSyms = ['sh000300', 'sh000001', 'sh561960'];
+  let chosen;
+  if (Array.isArray(targetCodes) && targetCodes.length > 0) {
+    chosen = targetCodes.map((c) => state.stockMap.get(c)).filter(Boolean);
+  } else {
+    // Prioritize visible pool + green triage + active buybacks + open stock (~180 max for instant mobile speed)
+    const prioSet = new Set();
+    if (state.openStockCode) prioSet.add(state.openStockCode);
+    for (const s of stocks) {
+      if (s.pool_id === state.activePool || s.verdict.level === 'green' || s.buyback.stage >= 3) {
+        prioSet.add(s.code);
+        if (prioSet.size >= 180) break;
+      }
+    }
+    chosen = [...prioSet].map((c) => state.stockMap.get(c)).filter(Boolean);
+  }
+
+  const syms = chosen.map((s) => tencentSym(s.code));
+  const benchSyms = targetCodes ? [] : ['sh000300', 'sh000001', 'sh561960'];
   const all = [...syms, ...benchSyms];
 
   const batches = [];
@@ -226,7 +248,7 @@ async function syncDirectLiveQuotes() {
   await Promise.all(batches);
 
   let updated = 0;
-  for (const s of stocks) {
+  for (const s of chosen) {
     const sym = tencentSym(s.code);
     const raw = window[`v_${sym}`];
     if (!raw || typeof raw !== 'string') continue;
@@ -249,6 +271,7 @@ async function syncDirectLiveQuotes() {
       } else if (s.bps && s.bps > 0) {
         s.pb = Number((s.price / s.bps).toFixed(2));
       }
+      s.is_below_nav = s.pb != null && s.pb > 0 && s.pb < 1.0;
       if (Number.isFinite(mcap) && mcap > 0) {
         s.total_mcap_yi = Number(mcap.toFixed(1));
         s.true_float_mcap_yi = Number((s.total_mcap_yi * (1 - (s.lockup_ratio || 0.483))).toFixed(1));
@@ -259,7 +282,6 @@ async function syncDirectLiveQuotes() {
           s.audit.spread_30y = Number((s.dy_pct - s.audit.cn30y_yield).toFixed(2));
         }
       }
-      // Recalculate derived CAS 33, spread, 5% debt buyback live!
       s.cas33_pct = calcCas33Pct(s.pb);
       const imp = calcDebtBuybackImpact(s.pb, s.pe, s.dy_pct, 0.05);
       s.spread_bp = imp.spreadBp;
@@ -274,30 +296,22 @@ async function syncDirectLiveQuotes() {
     }
   }
 
-  // Update benchmarks too
-  const updateBench = (key, sym) => {
-    const raw = window[`v_${sym}`];
-    if (!raw) return;
-    const f = raw.split('~');
-    const px = parseFloat(f[3]);
-    const chg = parseFloat(f[32]);
-    if (Number.isFinite(px) && px > 0 && state.data.benchmarks[key]) {
-      state.data.benchmarks[key]._prevPrice = state.data.benchmarks[key].price;
-      state.data.benchmarks[key].price = Number(px.toFixed(2));
-      if (Number.isFinite(chg)) state.data.benchmarks[key].chg_pct = Number(chg.toFixed(2));
-    }
-  };
-  updateBench('csi300', 'sh000300');
-  updateBench('sse', 'sh000001');
-  updateBench('soe_return_etf', 'sh561960');
-
-  // Recompute pool avg_chg_pct & avg_pb from live quotes
-  for (const p of state.data.pools) {
-    const mem = stocks.filter((s) => s.pool_id === p.id);
-    const chgs = mem.map((s) => s.chg_pct).filter((v) => v != null);
-    const pbs = mem.map((s) => s.pb).filter((v) => v != null);
-    p.avg_chg_pct = chgs.length ? Number((chgs.reduce((a, b) => a + b, 0) / chgs.length).toFixed(2)) : p.avg_chg_pct;
-    p.avg_pb = pbs.length ? Number((pbs.reduce((a, b) => a + b, 0) / pbs.length).toFixed(2)) : p.avg_pb;
+  if (!targetCodes) {
+    const updateBench = (key, sym) => {
+      const raw = window[`v_${sym}`];
+      if (!raw) return;
+      const f = raw.split('~');
+      const px = parseFloat(f[3]);
+      const chg = parseFloat(f[32]);
+      if (Number.isFinite(px) && px > 0 && state.data.benchmarks[key]) {
+        state.data.benchmarks[key]._prevPrice = state.data.benchmarks[key].price;
+        state.data.benchmarks[key].price = Number(px.toFixed(2));
+        if (Number.isFinite(chg)) state.data.benchmarks[key].chg_pct = Number(chg.toFixed(2));
+      }
+    };
+    updateBench('csi300', 'sh000300');
+    updateBench('sse', 'sh000001');
+    updateBench('soe_return_etf', 'sh561960');
   }
 
   if (updated > 0) {
@@ -305,6 +319,42 @@ async function syncDirectLiveQuotes() {
     state.liveSyncedCount = updated;
   }
   return updated;
+}
+
+async function ensureStockAuditLoaded(code, forceRetry = false) {
+  const s = state.stockMap.get(code);
+  if (!s || (s.audit && !forceRetry)) return s;
+  const bucket = /\d$/.test(code) ? code.slice(-1) : '0';
+  let shard = forceRetry ? null : state.auditShardCache.get(bucket);
+  s._auditError = false;
+  if (!shard) {
+    try {
+      const ver = encodeURIComponent(state.data?.meta?.snapshot_id || '1');
+      const res = await fetch(`./data/d${bucket}.json?v=${ver}`, { cache: forceRetry ? 'no-store' : 'default' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      shard = await res.json();
+      state.auditShardCache.set(bucket, shard);
+    } catch (err) {
+      console.warn(`Audit shard d${bucket}.json load failed:`, err);
+      s._auditError = true;
+      return s;
+    }
+  }
+  const detail = shard?.[code];
+  if (detail) {
+    s.audit = detail.audit;
+    if (s.dy_pct != null && s.audit?.cn30y_yield != null) {
+      s.audit.spread_30y = Number((s.dy_pct - s.audit.cn30y_yield).toFixed(2));
+    }
+    s.note = detail.note || '';
+    s.firewall_reasons = detail.firewall_reasons || [];
+    s.red_lights = detail.red_lights || [];
+    if (s.buyback) s.buyback.recent_notices = detail.recent_notices || [];
+    s._auditError = false;
+  } else {
+    s._auditError = true;
+  }
+  return s;
 }
 
 // --- Visit Diff Fingerprint (Purely objective diff since last visit) ---
@@ -456,12 +506,20 @@ function renderMiniStageDots(stage, purpose, isStalled) {
   return html;
 }
 
+function renderOwnNavTags(s) {
+  const isCentral = s.ownership !== 'local';
+  const ownTag = `<span class="${isCentral ? 'tag-central' : 'tag-local'}">${isCentral ? '央企' : '国企'}</span>`;
+  const isNav = s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1.0);
+  const navTag = isNav ? '<span class="tag-nav">破净</span>' : '';
+  return `${ownTag}${navTag}`;
+}
+
 function renderStockRow(s, extraSub = '') {
   const changed = state.diffCodes.has(s.code);
   const pbTxt = s.pb != null ? `PB ${s.pb.toFixed(2)}x` : 'PB --';
   const spTxt =
     s.spread_bp != null
-      ? `息差 ${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp`
+      ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp`
       : s.dy_pct != null
       ? `股息 ${s.dy_pct.toFixed(1)}%`
       : '';
@@ -474,10 +532,11 @@ function renderStockRow(s, extraSub = '') {
         <div class="stock-name-line">
           <span class="traffic-dot ${esc(s.verdict.level)}"></span>
           <span class="stock-name">${esc(s.name)}</span>
-          <span class="stock-code num">${esc(s.code)}</span>
+          ${renderOwnNavTags(s)}
           ${changed ? '<span class="badge badge-new">新变化</span>' : ''}
         </div>
         <div class="stock-meta-line">
+          <span class="stock-code num">${esc(s.code)}</span>
           <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
           ${s.platform_tag ? `<span class="badge badge-blue">${esc(s.platform_tag)}</span>` : ''}
           ${extraSub ? `<span>${esc(extraSub)}</span>` : `<span>${esc(s.industry)}</span>`}
@@ -491,8 +550,8 @@ function renderStockRow(s, extraSub = '') {
         <div class="stock-metrics-sub num">
           <span>${pbTxt}</span>
           ${spTxt ? `<span>· ${spTxt}</span>` : ''}
-          ${s.buyback.stage > 0 ? renderMiniStageDots(s.buyback.stage, s.buyback.purpose, s.buyback.is_stalled) : ''}
         </div>
+        ${s.buyback.stage > 0 ? `<div class="stock-dots-line">${renderMiniStageDots(s.buyback.stage, s.buyback.purpose, s.buyback.is_stalled)}</div>` : ''}
       </div>
     </button>
   `;
@@ -565,13 +624,13 @@ function renderTriage() {
     </div>
   `;
 
-  // 2. Dual Macro Thermometer Card
+  // 2. Dual Macro Thermometer Card (with Full A-Share SOE Coverage Pill)
   html += `
     <div class="card">
       <div class="card-head-row">
         <div>
           <div class="card-title">制度兑现宏观温度计</div>
-          <div class="card-sub">三箭合一：1.0%长期再贷款 · 国资委考核松绑 · 41万亿险资长钱</div>
+          <div class="card-sub num">全A股已纳管 ${d.meta.universe_count} 家（央企 ${d.meta.central_count ?? '--'} · 国企 ${d.meta.local_count ?? '--'} · 破净 ${d.meta.below_nav_count ?? '--'}）</div>
         </div>
         <span class="badge badge-blue">${esc(d.meta.latest_trade_date)}</span>
       </div>
@@ -656,6 +715,7 @@ function renderTriage() {
                   <div class="stock-name-line">
                     <span class="stock-name">${esc(m.name)}</span>
                     <span class="stock-code num">${esc(m.code)}</span>
+                    ${s ? renderOwnNavTags(s) : ''}
                     <span class="badge badge-blue">${esc(m.from_name)} → ${esc(m.to_name)}</span>
                   </div>
                   <div class="stock-meta-line">${esc(m.reason)}</div>
@@ -683,12 +743,15 @@ function renderTriage() {
         ${redAlerts
           .slice(0, 6)
           .map(
-            (r) => `
+            (r) => {
+              const s = state.stockMap.get(r.code);
+              return `
               <button class="stock-row pressable" type="button" data-open-stock="${esc(r.code)}">
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="traffic-dot ${r.type === 'dilution' ? 'red' : 'amber'}"></span>
                     <span class="stock-name">${esc(r.name)}</span>
+                    ${s ? renderOwnNavTags(s) : ''}
                     <span class="badge ${r.type === 'dilution' ? 'badge-red' : 'badge-amber'}">${esc(r.label)}</span>
                   </div>
                   <div class="stock-meta-line">${esc(r.detail)}</div>
@@ -698,7 +761,8 @@ function renderTriage() {
                   <span class="stock-metrics-sub">PB</span>
                 </div>
               </button>
-            `
+            `;
+            }
           )
           .join('')}
         ${stalled
@@ -827,7 +891,34 @@ function renderPools() {
     if (netHint) netHint.textContent = '点选交叉过滤';
   }
 
-  // 2. Pool Selector Pills (excluding firewall from primary strip)
+  // 0. Update Ownership & Below-NAV Filter Counters
+  const cAll = document.getElementById('qf-cnt-all');
+  const cCen = document.getElementById('qf-cnt-central');
+  const cLoc = document.getElementById('qf-cnt-local');
+  const cNav = document.getElementById('qf-cnt-nav');
+  const nonFw = d.stocks.filter((s) => s.pool_id !== 'firewall');
+  if (cAll) cAll.textContent = String(d.stocks.length);
+  if (cCen) cCen.textContent = String(d.stocks.filter((s) => s.ownership !== 'local').length);
+  if (cLoc) cLoc.textContent = String(d.stocks.filter((s) => s.ownership === 'local').length);
+  if (cNav) cNav.textContent = String(d.stocks.filter((s) => s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1)).length);
+
+  document.querySelectorAll('[data-own-filter]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.ownFilter === state.ownFilter);
+  });
+  const navBtn = document.getElementById('btn-filter-below-nav');
+  if (navBtn) {
+    navBtn.classList.toggle('active', state.onlyBelowNav);
+    navBtn.setAttribute('aria-pressed', String(state.onlyBelowNav));
+  }
+
+  const matchesOwnNav = (s) => {
+    if (state.ownFilter === 'central' && s.ownership === 'local') return false;
+    if (state.ownFilter === 'local' && s.ownership !== 'local') return false;
+    if (state.onlyBelowNav && !(s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1))) return false;
+    return true;
+  };
+
+  // 2. Pool Selector Pills (excluding firewall from primary strip; dynamically show filtered counts!)
   const mainPools = d.pools.filter((p) => p.id !== 'firewall');
   const pillsWrap = document.getElementById('pool-pills');
   if (pillsWrap) {
@@ -835,11 +926,12 @@ function renderPools() {
       .map((p) => {
         const active = !state.searchQuery && !state.activeSixNet && state.activePool === p.id;
         const chg = p.avg_chg_pct;
+        const dynCnt = d.stocks.filter((s) => s.pool_id === p.id && matchesOwnNav(s)).length;
         return `
           <button class="pool-pill pressable ${active ? 'active' : ''}" type="button" data-pool="${esc(p.id)}">
             <div class="pool-pill-top">
               <span class="pool-pill-name">${esc(p.name)}</span>
-              <span class="pool-pill-cnt num">${p.count}</span>
+              <span class="pool-pill-cnt num">${dynCnt}</span>
             </div>
             <div class="pool-pill-stat num ${chg >= 0 ? 'txt-up' : 'txt-down'}">
               ${fmtSigned(chg, 2, '%')} <span style="color:var(--text-tertiary); font-weight:500;">PB ${fmtNum(p.avg_pb, 2)}</span>
@@ -850,57 +942,70 @@ function renderPools() {
       .join('');
   }
 
-  // 3. Filter Stocks
+  // 3. Filter Stocks across ALL ~1,300+ SOEs
   const q = state.searchQuery.trim().toLowerCase();
   const listEl = document.getElementById('pool-list');
   const ctxEl = document.getElementById('pool-context-banner');
   let filtered = [];
 
   if (q) {
-    // Search across ALL stocks including Firewall so user NEVER accidentally buys an excluded stock!
     filtered = d.stocks.filter(
       (s) =>
-        s.code.includes(q) ||
-        s.name.toLowerCase().includes(q) ||
-        s.group.toLowerCase().includes(q) ||
-        s.industry.toLowerCase().includes(q)
+        matchesOwnNav(s) &&
+        (s.code.includes(q) ||
+          s.name.toLowerCase().includes(q) ||
+          s.group.toLowerCase().includes(q) ||
+          s.industry.toLowerCase().includes(q) ||
+          (s.ownership_label || '').includes(q))
     );
     ctxEl.innerHTML = `全口径检索 “<strong>${esc(state.searchQuery)}</strong>” 命中 <strong class="num">${filtered.length}</strong> 只（含防火墙隔离核验）`;
   } else if (state.activeSixNet) {
-    filtered = d.stocks.filter((s) => s.pool_id !== 'firewall' && (s.six_nets || []).includes(state.activeSixNet));
+    filtered = nonFw.filter((s) => matchesOwnNav(s) && (s.six_nets || []).includes(state.activeSixNet));
     const netObj = d.six_nets.find((n) => n.id === state.activeSixNet);
-    ctxEl.innerHTML = `「${esc(netObj?.name)}」国资委实业央企主干 <strong class="num">${filtered.length}</strong> 只（已自动隔离非国资委防火墙标的）`;
+    ctxEl.innerHTML = `「${esc(netObj?.name)}」实业国央企主干 <strong class="num">${filtered.length}</strong> 只（已自动隔离防火墙标的）`;
   } else {
     const poolMeta = d.pools.find((p) => p.id === state.activePool);
-    filtered = d.stocks.filter((s) => s.pool_id === state.activePool);
-    ctxEl.innerHTML = `<strong>${esc(poolMeta?.name)} · ${esc(poolMeta?.short)}</strong>：${esc(poolMeta?.strategy)}`;
+    filtered = d.stocks.filter((s) => s.pool_id === state.activePool && matchesOwnNav(s));
+    ctxEl.innerHTML = `<strong>${esc(poolMeta?.name)} · ${esc(poolMeta?.short)}</strong>（${filtered.length}只）：${esc(poolMeta?.strategy)}`;
   }
 
   if (filtered.length === 0) {
-    listEl.innerHTML = '<div class="empty-state">当前条件下暂无匹配央企标的</div>';
+    listEl.innerHTML = '<div class="empty-state">当前条件下暂无匹配国央企标的</div>';
   } else {
-    listEl.innerHTML = filtered
-      .map((s) => {
-        const extra =
-          s.pool_id === 'firewall'
-            ? s.firewall_reasons[0]?.slice(0, 22) || '防火墙隔离'
-            : `${s.group} · 负债${fmtNum(s.debt_ratio, 0, '%')}`;
-        return renderStockRow(s, extra);
-      })
-      .join('');
+    const shown = filtered.slice(0, state.poolLimit);
+    const rem = filtered.length - shown.length;
+    listEl.innerHTML =
+      shown
+        .map((s) => {
+          const extra =
+            s.pool_id === 'firewall'
+              ? s.firewall_short || '防火墙隔离'
+              : `${s.group} · 负债${fmtNum(s.debt_ratio, 0, '%')}`;
+          return renderStockRow(s, extra);
+        })
+        .join('') +
+      (rem > 0
+        ? `<button type="button" class="load-more-btn pressable" id="btn-load-more-pool">加载更多（剩余 ${rem} 只）</button>`
+        : '');
   }
 
-  // 4. Firewall Collapsed Section
-  const fwStocks = d.stocks.filter((s) => s.pool_id === 'firewall');
+  // 4. Firewall Collapsed Section (also respects ownFilter & onlyBelowNav + paginated!)
+  const fwStocks = d.stocks.filter((s) => s.pool_id === 'firewall' && matchesOwnNav(s));
   const fwSub = document.getElementById('firewall-sub');
   const fwList = document.getElementById('firewall-list');
   if (fwSub) {
-    fwSub.textContent = `已隔离 ${fwStocks.length} 只对照组（财政部六大行、国铁集团与60bp风控亏损尾部），点此展开核验`;
+    fwSub.textContent = `已隔离 ${fwStocks.length} 只对照组（金融行、国铁集团与60bp风控亏损尾部），点此展开核验`;
   }
   if (fwList) {
-    fwList.innerHTML = fwStocks
-      .map((s) => renderStockRow(s, s.platform_tag || s.firewall_reasons[0]?.slice(0, 20) || '防火墙排除'))
-      .join('');
+    const fwShown = fwStocks.slice(0, state.fwLimit);
+    const fwRem = fwStocks.length - fwShown.length;
+    fwList.innerHTML =
+      fwShown
+        .map((s) => renderStockRow(s, s.platform_tag || s.firewall_short || '防火墙排除'))
+        .join('') +
+      (fwRem > 0
+        ? `<button type="button" class="load-more-btn pressable" id="btn-load-more-fw">加载更多隔离标的（剩余 ${fwRem} 只）</button>`
+        : '');
   }
 }
 
@@ -914,7 +1019,6 @@ function renderTracker() {
   const sasac = d.stocks.filter((s) => s.pool_id !== 'firewall');
   const activePlans = sasac.filter((s) => s.buyback.stage >= 1);
 
-  // Funnel counts
   const counts = [0, 0, 0, 0, 0, 0];
   for (const s of activePlans) {
     const idx = Math.min(6, Math.max(1, s.buyback.stage)) - 1;
@@ -926,7 +1030,7 @@ function renderTracker() {
     funnelEl.innerHTML = `
       <div class="card-head-row" style="margin-bottom:4px;">
         <div>
-          <div class="card-title">央企回购增持六级状态漏斗</div>
+          <div class="card-title">全市场国央企回购增持六级漏斗</div>
           <div class="card-sub">1–2级弱信号禁追高 · 3–6级真进场与工商注销闭环</div>
         </div>
         <span class="badge badge-green num">${counts[2] + counts[3] + counts[4] + counts[5]} 只真进场</span>
@@ -944,17 +1048,21 @@ function renderTracker() {
     `;
   }
 
-  // Filter active plans
   let list = activePlans;
   if (state.trackerFilter === 'real') {
     list = activePlans.filter((s) => s.buyback.stage >= 3);
   } else if (state.trackerFilter === 'weak') {
     list = activePlans.filter((s) => s.buyback.stage <= 2);
   } else if (state.trackerFilter === 'warn') {
-    list = activePlans.filter((s) => s.buyback.is_stalled || s.buyback.dilution_flags.length > 0 || s.buyback.purpose === 'incentive');
+    list = activePlans.filter((s) => s.buyback.is_stalled || (s.buyback.dilution_flags || []).length > 0 || s.buyback.purpose === 'incentive');
   }
 
-  list = [...list].sort((a, b) => b.buyback.stage - a.buyback.stage || (b.spread_bp ?? -999) - (a.spread_bp ?? -999));
+  list = [...list].sort(
+    (a, b) =>
+      b.buyback.stage - a.buyback.stage ||
+      (a.ownership === 'central' ? 0 : 1) - (b.ownership === 'central' ? 0 : 1) ||
+      (b.spread_bp ?? -999) - (a.spread_bp ?? -999)
+  );
 
   const listEl = document.getElementById('tracker-list');
   if (!listEl) return;
@@ -964,70 +1072,77 @@ function renderTracker() {
     return;
   }
 
-  listEl.innerHTML = list
-    .map((s) => {
-      const bb = s.buyback;
-      const isBadPurpose = bb.purpose === 'incentive' || bb.dilution_flags.length > 0;
-      const stepTone = isBadPurpose || bb.is_stalled ? 'warn' : bb.stage >= 3 ? 'real' : '';
-      const cushion = bb.price_vs_avg_pct;
-      const cushionTxt =
-        cushion != null
-          ? `${cushion > 0 ? '+' : ''}${cushion}% ${Math.abs(cushion) <= 5 ? '(±5%安全垫)' : ''}`
-          : '--';
+  const shown = list.slice(0, state.trackerLimit);
+  const rem = list.length - shown.length;
 
-      return `
-        <button class="tracker-card pressable" type="button" data-open-stock="${esc(s.code)}">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-            <div>
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span class="stock-name">${esc(s.name)}</span>
-                <span class="stock-code num">${esc(s.code)}</span>
-                <span class="badge ${bb.purpose === 'cancel' ? 'badge-green' : isBadPurpose ? 'badge-red' : 'badge-amber'}">${esc(bb.purpose_label)}</span>
-              </div>
-              <div class="card-sub">${esc(bb.stage_label)} ${bb.update_date ? `· 更新 ${esc(bb.update_date)}` : ''}</div>
-            </div>
-            <div style="text-align:right;" class="num">
-              <div style="font-weight:700;">PB ${fmtNum(s.pb, 2, 'x')}</div>
-              <div style="font-size:11.5px; color:var(--text-secondary);">息差 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
-            </div>
-          </div>
+  listEl.innerHTML =
+    shown
+      .map((s) => {
+        const bb = s.buyback;
+        const isBadPurpose = bb.purpose === 'incentive' || (bb.dilution_flags || []).length > 0;
+        const stepTone = isBadPurpose || bb.is_stalled ? 'warn' : bb.stage >= 3 ? 'real' : '';
+        const cushion = bb.price_vs_avg_pct;
+        const cushionTxt =
+          cushion != null
+            ? `${cushion > 0 ? '+' : ''}${cushion}% ${Math.abs(cushion) <= 5 ? '(±5%安全垫)' : ''}`
+            : '--';
 
-          <!-- 6-Stage Express Rail -->
-          <div class="stage-rail">
-            ${STAGE_SHORT.map((lbl, idx) => {
-              const num = idx + 1;
-              const done = num <= bb.stage;
-              const current = num === bb.stage;
-              return `
-                <div class="stage-step ${done ? `done ${stepTone}` : ''} ${current ? 'current' : ''}">
-                  <div class="stage-bar"></div>
-                  <div class="stage-step-lbl">${lbl}</div>
+        return `
+          <button class="tracker-card pressable" type="button" data-open-stock="${esc(s.code)}">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+              <div>
+                <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
+                  <span class="stock-name">${esc(s.name)}</span>
+                  <span class="stock-code num">${esc(s.code)}</span>
+                  ${renderOwnNavTags(s)}
+                  <span class="badge ${bb.purpose === 'cancel' ? 'badge-green' : isBadPurpose ? 'badge-red' : 'badge-amber'}">${esc(bb.purpose_label)}</span>
                 </div>
-              `;
-            }).join('')}
-          </div>
+                <div class="card-sub">${esc(bb.stage_label)} ${bb.update_date ? `· 更新 ${esc(bb.update_date)}` : ''}</div>
+              </div>
+              <div style="text-align:right;" class="num">
+                <div style="font-weight:700;">PB ${fmtNum(s.pb, 2, 'x')}</div>
+                <div style="font-size:11.5px; color:var(--text-secondary);">息差 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+              </div>
+            </div>
 
-          ${bb.is_stalled ? '<div class="badge badge-amber" style="align-self:flex-start;">⚠ 履约拖延：时间已过半但实买不足25%</div>' : ''}
-          ${bb.dilution_flags.length ? `<div class="badge badge-red" style="align-self:flex-start;">🚨 ${esc(bb.dilution_flags[0])}</div>` : ''}
+            <div class="stage-rail">
+              ${STAGE_SHORT.map((lbl, idx) => {
+                const num = idx + 1;
+                const done = num <= bb.stage;
+                const current = num === bb.stage;
+                return `
+                  <div class="stage-step ${done ? `done ${stepTone}` : ''} ${current ? 'current' : ''}">
+                    <div class="stage-bar"></div>
+                    <div class="stage-step-lbl">${lbl}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
 
-          <div class="tracker-metrics num">
-            <div class="tm-cell">
-              <span class="tm-k">下限 / 实买</span>
-              <span class="tm-v">${bb.min_amount_yi != null ? `${bb.min_amount_yi}亿` : '--'} / ${bb.actual_amount_yi != null ? `${bb.actual_amount_yi}亿` : '--'}</span>
+            ${bb.is_stalled ? '<div class="badge badge-amber" style="align-self:flex-start;">⚠ 履约拖延：时间已过半但实买不足25%</div>' : ''}
+            ${(bb.dilution_flags || []).length ? `<div class="badge badge-red" style="align-self:flex-start;">🚨 ${esc(bb.dilution_flags[0])}</div>` : ''}
+
+            <div class="tracker-metrics num">
+              <div class="tm-cell">
+                <span class="tm-k">下限 / 实买</span>
+                <span class="tm-v">${bb.min_amount_yi != null ? `${bb.min_amount_yi}亿` : '--'} / ${bb.actual_amount_yi != null ? `${bb.actual_amount_yi}亿` : '--'}</span>
+              </div>
+              <div class="tm-cell">
+                <span class="tm-k">流通盘支撑 (≥1.5%)</span>
+                <span class="tm-v ${bb.free_float_support_pct >= 1.5 ? 'txt-ok' : ''}">${bb.free_float_support_pct != null ? `${bb.free_float_support_pct}%` : '--'}</span>
+              </div>
+              <div class="tm-cell">
+                <span class="tm-k">现价 vs 实买均价</span>
+                <span class="tm-v ${cushion != null && cushion <= 5 ? 'txt-ok' : ''}">${cushionTxt}</span>
+              </div>
             </div>
-            <div class="tm-cell">
-              <span class="tm-k">流通盘支撑 (≥1.5%)</span>
-              <span class="tm-v ${bb.free_float_support_pct >= 1.5 ? 'txt-ok' : ''}">${bb.free_float_support_pct != null ? `${bb.free_float_support_pct}%` : '--'}</span>
-            </div>
-            <div class="tm-cell">
-              <span class="tm-k">现价 vs 实买均价</span>
-              <span class="tm-v ${cushion != null && cushion <= 5 ? 'txt-ok' : ''}">${cushionTxt}</span>
-            </div>
-          </div>
-        </button>
-      `;
-    })
-    .join('');
+          </button>
+        `;
+      })
+      .join('') +
+    (rem > 0
+      ? `<button type="button" class="load-more-btn pressable" style="border-radius:14px; border:0.5px solid var(--border);" id="btn-load-more-tracker">加载更多回购追踪（剩余 ${rem} 只）</button>`
+      : '');
 
   syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
 }
@@ -1207,7 +1322,7 @@ function computeAuditView(s) {
   return { effFactors, effFrauds, score, passCount, redCount, level, pill, title, advice, hasOverrides };
 }
 
-function openStockDetail(code) {
+async function openStockDetail(code) {
   const s = state.stockMap.get(code);
   if (!s) return;
   state.openStockCode = code;
@@ -1218,11 +1333,23 @@ function openStockDetail(code) {
     expanded: {},
     showWaccBasis: false,
     showScanScope: false,
-    lastScore: s.audit?.score ?? null,
+    lastScore: s.audit?.score ?? s.audit_score ?? null,
   };
   renderStockSheet(code);
   document.getElementById('stock-sheet-body')?.scrollTo({ top: 0 });
   stockSheetCtrl.open();
+
+  // Lazily fetch the 10-way sharded audit detail (~20KB gzipped) + live quote for this stock
+  const tasks = [];
+  if (!s.audit) tasks.push(ensureStockAuditLoaded(code));
+  if (s.freshness?.quote !== 'live') tasks.push(syncDirectLiveQuotes([code]));
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+    if (state.openStockCode === code) {
+      state.auditSim.lastScore = s.audit?.score ?? null;
+      renderStockSheet(code);
+    }
+  }
 }
 
 function renderStockSheet(code) {
@@ -1236,29 +1363,26 @@ function renderStockSheet(code) {
   const computed = computeAuditView(s);
   const sim = state.auditSim;
   const poolObj = state.data.pools.find((p) => p.id === s.pool_id);
-  const freshLabel =
-    s.freshness.quote === 'live'
-      ? `直连实时 ${state.liveSyncedAt}`
-      : `盘后快照 ${s.trade_date || state.data.meta.latest_trade_date}`;
 
-  const ownLabel =
-    s.regulator === 'sasac'
-      ? '国资委央企'
-      : s.regulator === 'mof_fin'
-      ? '财政部·金融'
+  const isCentral = s.ownership !== 'local';
+  const ownDetail =
+    s.regulator === 'mof_fin'
+      ? (isCentral ? '央企·金融' : '国企·金融')
       : s.regulator === 'mof_rail'
-      ? '财政部·国铁'
-      : '中央企业';
-  const isBelowNav = s.pb != null && s.pb > 0 && s.pb < 1.0;
+      ? '央企·国铁'
+      : isCentral
+      ? '央企'
+      : '国企';
+  const isBelowNav = s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1.0);
 
-  // --- Sticky Drawer Header (Name, Code, Ownership, 破净 Badge, Live Price & Close) ---
+  // --- Sticky Drawer Header (Name, Code, 央企/国企, 破净 Badge, Live Price & Close) ---
   head.innerHTML = `
     <div class="sheet-head-row">
       <div class="sheet-head-left">
         <div class="sheet-title-line">
           <h2 id="sheet-stock-title">${esc(s.name)}</h2>
           <span class="stock-code num">${esc(s.code)}</span>
-          <span class="own-badge ${s.pool_id === 'firewall' ? 'is-firewall' : ''}">${esc(ownLabel)}</span>
+          <span class="${s.pool_id === 'firewall' ? 'own-badge is-firewall' : isCentral ? 'tag-central' : 'tag-local'}" style="font-size:11px; padding:2px 7px;">${esc(ownDetail)}</span>
           ${isBelowNav ? `<span class="pb-badge num" title="${s.bps ? `每股净资产 ¥${s.bps.toFixed(2)}` : '市净率低于1倍'}">破净 ${fmtNum(s.pb, 2, 'x')}</span>` : ''}
         </div>
         <div class="sheet-price-line num">
@@ -1273,6 +1397,27 @@ function renderStockSheet(code) {
     </div>
   `;
   document.getElementById('btn-close-stock-sheet')?.addEventListener('click', () => stockSheetCtrl.close());
+
+  if (!a) {
+    if (s._auditError) {
+      body.innerHTML = `
+        <div class="card" style="text-align:center; padding:22px 16px;">
+          <div class="card-title">深度财报分片暂未加载</div>
+          <div class="card-sub" style="margin-top:6px;">已展示基础估值（PB ${fmtNum(s.pb, 2, 'x')} · 股息 ${fmtNum(s.dy_pct, 2, '%')} · 负债率 ${fmtNum(s.debt_ratio, 1, '%')}）</div>
+          <button type="button" class="primary-btn pressable" id="btn-retry-audit" style="margin-top:14px;">重新加载深度体检</button>
+        </div>
+      `;
+      document.getElementById('btn-retry-audit')?.addEventListener('click', async () => {
+        s._auditError = false;
+        renderStockSheet(code);
+        await ensureStockAuditLoaded(code, true);
+        if (state.openStockCode === code) renderStockSheet(code);
+      });
+      return;
+    }
+    body.innerHTML = '<div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div>';
+    return;
+  }
 
   const anomalies = a?.anomalies || [];
   const scanDims = a?.anomaly_scan_dimensions || [];
@@ -1969,17 +2114,48 @@ function wireEvents() {
     settingsSheetCtrl.open();
   });
 
-  // Global delegation for opening stock detail sheets
+  // Global delegation for opening stock detail sheets, pool/net slices, ownership/NAV filters & pagination
   document.getElementById('main-scroll')?.addEventListener('click', (e) => {
     const stockBtn = e.target.closest('[data-open-stock]');
     if (stockBtn) {
       openStockDetail(stockBtn.dataset.openStock);
       return;
     }
+    const ownBtn = e.target.closest('[data-own-filter]');
+    if (ownBtn) {
+      state.ownFilter = ownBtn.dataset.ownFilter;
+      state.poolLimit = 60;
+      state.fwLimit = 40;
+      renderPools();
+      return;
+    }
+    if (e.target.closest('#btn-filter-below-nav')) {
+      state.onlyBelowNav = !state.onlyBelowNav;
+      state.poolLimit = 60;
+      state.fwLimit = 40;
+      renderPools();
+      return;
+    }
+    if (e.target.closest('#btn-load-more-pool')) {
+      state.poolLimit += 80;
+      renderPools();
+      return;
+    }
+    if (e.target.closest('#btn-load-more-fw')) {
+      state.fwLimit += 60;
+      renderPools();
+      return;
+    }
+    if (e.target.closest('#btn-load-more-tracker')) {
+      state.trackerLimit += 60;
+      renderTracker();
+      return;
+    }
     const poolBtn = e.target.closest('[data-pool]');
     if (poolBtn) {
       state.activePool = poolBtn.dataset.pool;
       state.activeSixNet = null;
+      state.poolLimit = 60;
       renderPools();
       return;
     }
@@ -1988,6 +2164,7 @@ function wireEvents() {
       const id = netBtn.dataset.sixnet;
       // Toggle off when tapped again ("按下去有回应，再按能收回")
       state.activeSixNet = state.activeSixNet === id ? null : id;
+      state.poolLimit = 60;
       renderPools();
     }
   });
@@ -1997,12 +2174,14 @@ function wireEvents() {
   const searchClr = document.getElementById('pool-search-clear');
   searchIn?.addEventListener('input', () => {
     state.searchQuery = searchIn.value;
+    state.poolLimit = 60;
     if (searchClr) searchClr.hidden = !state.searchQuery;
     renderPools();
   });
   searchClr?.addEventListener('click', () => {
     searchIn.value = '';
     state.searchQuery = '';
+    state.poolLimit = 60;
     searchClr.hidden = true;
     renderPools();
   });
@@ -2017,6 +2196,7 @@ function wireEvents() {
     if (!btn) return;
     seg.querySelectorAll('.segment-btn').forEach((b) => b.classList.toggle('active', b === btn));
     state.trackerFilter = btn.dataset.filter;
+    state.trackerLimit = 50;
     syncSegmentThumb(seg, document.getElementById('tracker-thumb'));
     renderTracker();
   });
@@ -2037,7 +2217,7 @@ function wireEvents() {
     }
     const hits = state.data.stocks
       .filter((s) => s.code.includes(q) || s.name.toLowerCase().includes(q))
-      .slice(0, 6);
+      .slice(0, 8);
     if (!hits.length) {
       vSuggest.hidden = true;
       return;
@@ -2047,7 +2227,7 @@ function wireEvents() {
       .map(
         (s) => `
       <button class="suggest-item" type="button" data-pick-code="${esc(s.code)}">
-        <span><strong>${esc(s.name)}</strong> <span class="stock-code num">${esc(s.code)}</span></span>
+        <span style="display:inline-flex; align-items:center; gap:5px;"><strong>${esc(s.name)}</strong> <span class="stock-code num">${esc(s.code)}</span> ${renderOwnNavTags(s)}</span>
         <span class="badge ${badgeClass(s.verdict.level)}">PB ${fmtNum(s.pb, 2, 'x')}</span>
       </button>
     `
@@ -2166,7 +2346,12 @@ function init() {
   wireEvents();
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if (isLocal) {
+      navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
+    } else {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
   }
 
   loadDashboard(false).catch(() => {});

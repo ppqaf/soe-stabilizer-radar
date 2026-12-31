@@ -279,7 +279,9 @@ def evaluate_stock(
     code = meta["code"]
     name = (quote or {}).get("name") or meta["name"]
     regulator = meta["regulator"]
-    is_sasac = regulator == "sasac"
+    ownership = meta.get("ownership") or ("local" if regulator == "local_soe" else "central")
+    ownership_label = meta.get("ownership_label") or ("央企" if ownership == "central" else "国企")
+    is_industrial_soe = regulator in ("sasac", "central_other", "local_soe") and not meta.get("is_fin_sector")
 
     price = (quote or {}).get("price")
     prev_close = (quote or {}).get("prev_close")
@@ -293,6 +295,7 @@ def evaluate_stock(
     # F10 financials
     bps = (fin or {}).get("bps")
     pb = pb_q if (pb_q is not None and pb_q > 0) else (round(price / bps, 2) if (price and bps and bps > 0) else None)
+    is_below_nav = bool(pb is not None and 0 < pb < 1.0)
     pe = pe_q if (pe_q is not None and pe_q != 0) else None
     debt_ratio = (fin or {}).get("debt_ratio")
     roe = (fin or {}).get("roe")
@@ -310,10 +313,18 @@ def evaluate_stock(
     if dps is not None and dps > 0 and price and price > 0:
         dy_pct = round((dps / price) * 100.0, 2)
 
-    # Free cash flow & OCF (from fallback calibrated to 2026Q3 doc + F10 OCF per share when available)
+    # Free cash flow & OCF: prefer curated fallback if provided, else real F10 cashflow converted to 亿元
+    live_fcf_yuan = (fin or {}).get("fcf")
+    live_ocf_yuan = (fin or {}).get("ocf")
     fcf_yi = meta.get("fcf_fallback_yi")
+    if fcf_yi is None and live_fcf_yuan is not None:
+        fcf_yi = round(live_fcf_yuan / 1e8, 2)
     ocf_yi = meta.get("ocf_fallback_yi")
+    if ocf_yi is None and live_ocf_yuan is not None:
+        ocf_yi = round(live_ocf_yuan / 1e8, 2)
     cyc_fcf_mid_yi = meta.get("cyc_fcf_mid_yi")
+    if cyc_fcf_mid_yi is None:
+        cyc_fcf_mid_yi = fcf_yi
 
     # Lockup ratio & platform holdings (诚通 / 国新)
     lockup_ratio = (holders_info or {}).get("lockup_ratio")
@@ -345,20 +356,23 @@ def evaluate_stock(
 
     # --- Firewall & Red-Light Radar ---
     firewall_reasons: list[str] = []
-    if regulator == "mof_fin":
-        firewall_reasons.append("财政部/中央汇金金融央企：不受国资委稳市加分与负债率剔除约束，受核心一级资本补充制约难减资注销")
+    if regulator == "mof_fin" or meta.get("is_fin_sector"):
+        if ownership == "central":
+            firewall_reasons.append("财政部/中央汇金金融央企：不受国资委稳市加分与负债率剔除约束，受核心一级资本补充制约难减资注销")
+        else:
+            firewall_reasons.append("地方国有金融企业：银行/券商/保险受资本充足率约束，不适用实业减资注销稳市逻辑")
     elif regulator == "mof_rail":
         firewall_reasons.append("财政部直管国铁集团：不在国资委82家实业央企稳市考核加分口径内，禁混入国资委事件驱动池")
     if is_st:
         firewall_reasons.append("风险警示(*ST)标的：触发商业银行60bp薄利差信贷风控硬熔断")
     if is_par_alert:
-        firewall_reasons.append(f"股价({price:.2f}元)逼近1元面值退市警报带，央企身份绝非免死金牌")
-    if is_sasac and is_loss and (fcf_yi is not None and fcf_yi < 0):
+        firewall_reasons.append(f"股价({price:.2f}元)逼近1元面值退市警报带，国央企身份绝非免死金牌")
+    if is_industrial_soe and is_loss and (fcf_yi is not None and fcf_yi < 0):
         firewall_reasons.append("业绩亏损且自由现金流为负：商业银行60bp薄利差(弱资质PD上限0.11%)倾向严拒授信")
 
     red_lights: list[dict[str, str]] = []
     # Red light 1: Cash flow repayment / infra distress
-    if is_sasac and not firewall_reasons:
+    if is_industrial_soe and not firewall_reasons:
         if fcf_cover_x is not None and fcf_cover_x < 1.0 and (meta.get("is_cyclical") or meta.get("is_infra") or (fcf_yi is not None and fcf_yi < 0)):
             red_lights.append({
                 "type": "cashflow",
@@ -460,6 +474,8 @@ def evaluate_stock(
         "code": code,
         "name": name,
         "group": meta["group"],
+        "ownership": ownership,
+        "ownership_label": ownership_label,
         "regulator": regulator,
         "industry": meta["industry"],
         "six_nets": meta.get("six_nets") or [],
@@ -467,6 +483,8 @@ def evaluate_stock(
         "is_cyclical": bool(meta.get("is_cyclical")),
         "is_infra": bool(meta.get("is_infra")),
         "is_tech": bool(meta.get("is_tech")),
+        "is_curated": bool(meta.get("is_curated")),
+        "is_below_nav": is_below_nav,
         "pool_id": pool_id,
         "doc_pool": meta.get("doc_pool"),
         "pool_migrated_from_doc": pool_id != meta.get("doc_pool"),

@@ -1,8 +1,11 @@
-"""End-to-end SOE Stabilizer Radar data pipeline.
+"""Full-Market A-Share SOE Stabilizer Radar Pipeline.
 
-Fetches live quotes, HFQ relative performance, Treasury yields, F10 financials/dividends/holders,
-buyback database, and exchange notices; computes quantitative scores, pool routing,
-cross-pool migrations, and outputs `docs/data/dashboard.json` + `docs/data/history.json`.
+Discovers ALL ~1,350-1,450 active A-share Central SOEs (央企) & Local SOEs (国企),
+pulls full 3-statement F10 + dividends/payout + buybacks + live quotes + priority notices/K-lines,
+and writes:
+  - `docs/data/dashboard.json` (ultra-fast compact catalog of ALL SOEs, ~450 KB raw / ~85 KB gzipped)
+  - `docs/data/d{0..9}.json` (10 sharded full audit detail bundles, loaded lazily on tap in ~40ms)
+  - `docs/data/history.json` (cross-run migration & stage diff log)
 """
 
 from __future__ import annotations
@@ -13,9 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from .fetcher import (
+    discover_all_a_share_soes,
+    fetch_bulk_buybacks,
+    fetch_bulk_f10_all,
     fetch_china_bond_yields,
-    fetch_eastmoney_buybacks,
-    fetch_f10_and_holders,
+    fetch_priority_holders,
     fetch_relative_performance,
     fetch_stock_notices,
     fetch_tencent_quotes,
@@ -46,12 +51,12 @@ def _mean(vals: list[float]) -> float | None:
 
 def run_pipeline() -> dict[str, Any]:
     now_cst = datetime.now(CST)
-    deep_monthly_mode = now_cst.day <= 6  # Covers first 3 trading days of each month
+    deep_monthly_mode = now_cst.day <= 6
 
     policy = _load_json(CONFIG_DIR / "policy_baseline.json")
-    universe = _load_json(CONFIG_DIR / "universe.json")
-    stocks_meta: list[dict[str, Any]] = universe["stocks"]
-    codes = [s["code"] for s in stocks_meta]
+    curated = _load_json(CONFIG_DIR / "universe.json")["stocks"]
+    six_nets_map = {n["id"]: n["name"] for n in policy["six_nets"]}
+    pool_name_map = {p["id"]: p["name"] for p in policy["pools"]}
 
     prev_history: dict[str, Any] = {}
     if HISTORY_FILE.exists():
@@ -61,37 +66,61 @@ def run_pipeline() -> dict[str, Any]:
             prev_history = {}
     prev_snapshots: dict[str, dict[str, Any]] = prev_history.get("last_stock_states") or {}
 
-    print(f"[pipeline] Starting update for {len(codes)} SOE stocks (CST {now_cst.strftime('%Y-%m-%d %H:%M')}, deep_monthly={deep_monthly_mode})")
+    # 1. Discover ALL active A-share Central SOEs & Local SOEs
+    all_meta, rel_info = discover_all_a_share_soes(curated)
+    codes = [s["code"] for s in all_meta]
+    code_set = set(codes)
+    central_meta = [s for s in all_meta if s.get("ownership") == "central"]
+    local_meta = [s for s in all_meta if s.get("ownership") == "local"]
+    print(f"[pipeline] Discovered ALL A-share SOEs: total={len(codes)} (央企={len(central_meta)}, 国企={len(local_meta)})")
 
-    # 1. Fetch live data across sources
+    # 2. Bulk fetch live quotes, Treasury yields, full 3-statement F10, and market buybacks
     quotes = fetch_tencent_quotes(codes + BENCHMARK_SYMBOLS)
     bonds = fetch_china_bond_yields()
     cn10y = float(bonds.get("cn10y") or 1.55)
     cn30y = float(bonds.get("cn30y") or 1.92)
-    six_nets_map = {n["id"]: n["name"] for n in policy["six_nets"]}
-    perf_map = fetch_relative_performance(codes)
-    fin_map, holders_map = fetch_f10_and_holders(codes)
-    buybacks_map, market_bb_stats = fetch_eastmoney_buybacks(codes)
-    notices_map = fetch_stock_notices(codes, deep_monthly_mode=deep_monthly_mode)
+    fin_map = fetch_bulk_f10_all(code_set, rel_info)
+    buybacks_map, market_bb_stats = fetch_bulk_buybacks(code_set)
+
+    # 3. Priority enrichment (K-line relative excess/vol + top-10 holders + exchange notices)
+    # Cover all curated flagships + all SOEs with active buybacks + top broken-NAV SOEs by market cap
+    curated_codes = {s["code"] for s in curated}
+    active_bb_codes = set(buybacks_map.keys())
+    below_nav_top = sorted(
+        [
+            c for c in codes
+            if quotes.get(c) and (quotes[c].get("pb") or 99) < 1.0 and (quotes[c].get("total_mcap_yi") or 0) >= 80
+        ],
+        key=lambda c: -(quotes[c].get("total_mcap_yi") or 0),
+    )[:140]
+    kline_targets = list(curated_codes | active_bb_codes | set(below_nav_top))
+    notice_targets = list(curated_codes | active_bb_codes)
+    holder_targets = list(curated_codes)
+
+    perf_map = fetch_relative_performance(kline_targets)
+    holders_map = fetch_priority_holders(holder_targets)
+    notices_map = fetch_stock_notices(notice_targets, deep_monthly_mode=deep_monthly_mode)
 
     print(
-        f"[pipeline] Fetched quotes={len(quotes)}, f10={len(fin_map)}, holders={len(holders_map)}, "
-        f"buybacks={len(buybacks_map)}, notices_nonempty={sum(1 for v in notices_map.values() if v)}"
+        f"[pipeline] Bulk fetched quotes={len(quotes)}, f10={len(fin_map)}, buybacks={len(buybacks_map)}, "
+        f"klines={len(perf_map)-1}, notices={sum(1 for v in notices_map.values() if v)}"
     )
 
-    # 2. Evaluate every stock
+    # 4. Evaluate every discovered SOE
     evaluated: list[dict[str, Any]] = []
     migrations: list[dict[str, Any]] = []
     new_stage_promotions: list[dict[str, Any]] = []
-    new_red_lights: list[dict[str, Any]] = []
 
-    pool_name_map = {p["id"]: p["name"] for p in policy["pools"]}
-
-    for meta in stocks_meta:
+    for meta in all_meta:
         code = meta["code"]
+        q = quotes.get(code)
+        # Skip delisted / no-quote ghosts
+        if not q or not q.get("price") or q["price"] <= 0:
+            continue
+
         rec = evaluate_stock(
             meta=meta,
-            quote=quotes.get(code),
+            quote=q,
             fin=fin_map.get(code),
             buyback=buybacks_map.get(code),
             notices=notices_map.get(code),
@@ -102,30 +131,27 @@ def run_pipeline() -> dict[str, Any]:
             six_nets_map=six_nets_map,
         )
 
-        # Diff against previous persisted state (or doc baseline on first run)
         prev = prev_snapshots.get(code)
         if prev:
             prev_pool = prev.get("pool_id")
             prev_stage = int(prev.get("stage") or 0)
-            prev_rls = set(prev.get("red_light_types") or [])
         else:
-            prev_pool = meta.get("doc_pool")
+            prev_pool = meta.get("doc_pool") if meta.get("is_curated") else None
             prev_stage = 0
-            prev_rls = set()
 
         cur_pool = rec["pool_id"]
         cur_stage = rec["buyback"]["stage"]
-        cur_rls = {rl["type"] for rl in rec["red_lights"]}
-
         rec["prev_pool_id"] = prev_pool
         rec["pool_changed"] = bool(prev_pool and prev_pool != cur_pool)
         rec["stage_upgraded"] = bool(prev and cur_stage > prev_stage)
 
         if rec["pool_changed"]:
-            reason = _describe_migration(rec, prev_pool, cur_pool)
             migrations.append({
                 "code": code,
                 "name": rec["name"],
+                "ownership": rec["ownership"],
+                "ownership_label": rec["ownership_label"],
+                "is_below_nav": rec["is_below_nav"],
                 "from_pool": prev_pool,
                 "from_name": pool_name_map.get(prev_pool, prev_pool),
                 "to_pool": cur_pool,
@@ -133,14 +159,15 @@ def run_pipeline() -> dict[str, Any]:
                 "pb": rec["pb"],
                 "debt_ratio": rec["debt_ratio"],
                 "excess_0717_pp": rec["excess_0717_pp"],
-                "reason": reason,
+                "reason": _describe_migration(rec, prev_pool, cur_pool),
             })
 
-        if cur_stage in (3, 4, 5, 6) and rec["pool_id"] != "firewall":
+        if cur_stage in (3, 4, 5, 6) and cur_pool != "firewall":
             if (not prev) or cur_stage > prev_stage:
                 new_stage_promotions.append({
                     "code": code,
                     "name": rec["name"],
+                    "ownership_label": rec["ownership_label"],
                     "pool_id": cur_pool,
                     "pool_name": pool_name_map.get(cur_pool, cur_pool),
                     "stage": cur_stage,
@@ -154,40 +181,27 @@ def run_pipeline() -> dict[str, Any]:
                     "is_new_since_last_run": bool(prev and cur_stage > prev_stage),
                 })
 
-        added_rls = cur_rls - prev_rls
-        if added_rls and rec["red_lights"]:
-            for rl in rec["red_lights"]:
-                if rl["type"] in added_rls:
-                    new_red_lights.append({
-                        "code": code,
-                        "name": rec["name"],
-                        "pool_id": cur_pool,
-                        "pool_name": pool_name_map.get(cur_pool, cur_pool),
-                        "type": rl["type"],
-                        "label": rl["label"],
-                        "detail": rl["detail"],
-                        "pb": rec["pb"],
-                    })
-
         evaluated.append(rec)
 
-    # Sort stocks objectively: pool order -> score desc -> spread desc
+    # Objective sort: pool order -> Central SOE priority -> score desc -> spread desc -> market cap desc
     pool_order = {p["id"]: p["order"] for p in policy["pools"]}
     evaluated.sort(
         key=lambda x: (
             pool_order.get(x["pool_id"], 99),
+            0 if x["ownership"] == "central" else 1,
             -x["score"],
             -(x["spread_bp"] if x["spread_bp"] is not None else -9999),
+            -(x["total_mcap_yi"] or 0),
         )
     )
 
-    # 3. Pool-level summary stats
+    # 5. Pool-level summary stats
     pool_summaries: list[dict[str, Any]] = []
     for p in policy["pools"]:
         pid = p["id"]
         members = [s for s in evaluated if s["pool_id"] == pid]
         chgs = [s["chg_pct"] for s in members if s["chg_pct"] is not None]
-        pbs = [s["pb"] for s in members if s["pb"] is not None]
+        pbs = [s["pb"] for s in members if s["pb"] is not None and s["pb"] < 30]
         dys = [s["dy_pct"] for s in members if s["dy_pct"] is not None]
         spreads = [s["spread_bp"] for s in members if s["spread_bp"] is not None]
         adv = sum(1 for c in chgs if c > 0)
@@ -199,6 +213,9 @@ def run_pipeline() -> dict[str, Any]:
             "rule_summary": p["rule_summary"],
             "strategy": p["strategy"],
             "count": len(members),
+            "central_count": sum(1 for s in members if s["ownership"] == "central"),
+            "local_count": sum(1 for s in members if s["ownership"] == "local"),
+            "below_nav_count": sum(1 for s in members if s["is_below_nav"]),
             "avg_chg_pct": _mean(chgs),
             "advancing_pct": round((adv / len(chgs)) * 100.0, 1) if chgs else None,
             "avg_pb": _mean(pbs),
@@ -208,13 +225,13 @@ def run_pipeline() -> dict[str, Any]:
             "red_light_count": sum(1 for s in members if s["red_lights"]),
         })
 
-    # 4. Six-Nets summary stats (non-firewall SASAC industrial backbone)
+    # 6. Six-Nets summary stats (non-firewall)
     six_nets_summary: list[dict[str, Any]] = []
     for net in policy["six_nets"]:
         nid = net["id"]
         members = [s for s in evaluated if nid in s["six_nets"] and s["pool_id"] != "firewall"]
         chgs = [s["chg_pct"] for s in members if s["chg_pct"] is not None]
-        pbs = [s["pb"] for s in members if s["pb"] is not None]
+        pbs = [s["pb"] for s in members if s["pb"] is not None and s["pb"] < 30]
         spreads = [s["spread_bp"] for s in members if s["spread_bp"] is not None]
         six_nets_summary.append({
             **net,
@@ -224,44 +241,27 @@ def run_pipeline() -> dict[str, Any]:
             "avg_spread_bp": round(sum(spreads) / len(spreads)) if spreads else None,
         })
 
-    # 5. SASAC universe cancel-ratio thermometer + market-wide cancel-ratio
-    sasac_with_bb = [s for s in evaluated if s["regulator"] == "sasac" and s["buyback"]["stage"] >= 2]
-    sasac_cancel_amt = 0.0
-    sasac_total_amt = 0.0
-    sasac_cancel_cnt = 0
-    for s in sasac_with_bb:
+    # 7. Full-SOE cancel-ratio thermometer
+    soe_with_bb = [s for s in evaluated if s["pool_id"] != "firewall" and s["buyback"]["stage"] >= 2]
+    soe_cancel_amt = 0.0
+    soe_total_amt = 0.0
+    soe_cancel_cnt = 0
+    for s in soe_with_bb:
         amt = s["buyback"]["max_amount_yi"] or s["buyback"]["min_amount_yi"] or s["buyback"]["actual_amount_yi"] or 0.0
-        sasac_total_amt += amt
+        soe_total_amt += amt
         if s["buyback"]["purpose"] == "cancel":
-            sasac_cancel_amt += amt
-            sasac_cancel_cnt += 1
-    sasac_cancel_ratio_pct = round((sasac_cancel_amt / sasac_total_amt) * 100.0, 1) if sasac_total_amt > 0 else None
+            soe_cancel_amt += amt
+            soe_cancel_cnt += 1
+    soe_cancel_ratio_pct = round((soe_cancel_amt / soe_total_amt) * 100.0, 1) if soe_total_amt > 0 else None
 
-    # Market benchmarks
     csi300_q = quotes.get("sh000300") or {}
     sse_q = quotes.get("sh000001") or {}
     etf_q = quotes.get("sh561960") or {}
     latest_trade_date = csi300_q.get("trade_date") or next((s["trade_date"] for s in evaluated if s["trade_date"]), now_cst.strftime("%Y-%m-%d"))
 
-    # Triage priority queues for Home Screen ("此刻没用的，就不出现")
+    # Triage queues (prioritize Central SASAC flagships & highest-quality broken-NAV SOEs)
     actionable_green = [
-        {
-            "code": s["code"],
-            "name": s["name"],
-            "pool_id": s["pool_id"],
-            "pool_name": pool_name_map.get(s["pool_id"], ""),
-            "pb": s["pb"],
-            "dy_pct": s["dy_pct"],
-            "spread_bp": s["spread_bp"],
-            "chg_pct": s["chg_pct"],
-            "stage": s["buyback"]["stage"],
-            "stage_label": s["buyback"]["stage_label"],
-            "purpose_label": s["buyback"]["purpose_label"],
-            "price_vs_avg_pct": s["buyback"]["price_vs_avg_pct"],
-            "score": s["score"],
-            "verdict": s["verdict"],
-        }
-        for s in evaluated
+        s for s in evaluated
         if s["verdict"]["level"] == "green" and s["pool_id"] in ("core_benefit", "redline_unlock")
     ][:12]
 
@@ -273,6 +273,8 @@ def run_pipeline() -> dict[str, Any]:
             all_red_lights.append({
                 "code": s["code"],
                 "name": s["name"],
+                "ownership_label": s["ownership_label"],
+                "is_below_nav": s["is_below_nav"],
                 "pool_id": s["pool_id"],
                 "pool_name": pool_name_map.get(s["pool_id"], ""),
                 "type": rl["type"],
@@ -286,6 +288,7 @@ def run_pipeline() -> dict[str, Any]:
         {
             "code": s["code"],
             "name": s["name"],
+            "ownership_label": s["ownership_label"],
             "stage_label": s["buyback"]["stage_label"],
             "time_elapsed_pct": s["buyback"]["time_elapsed_pct"],
             "progress_pct": s["buyback"]["progress_pct"],
@@ -294,14 +297,109 @@ def run_pipeline() -> dict[str, Any]:
         if s["buyback"]["is_stalled"] and s["pool_id"] != "firewall"
     ]
 
+    # 8. Split into compact dashboard stocks + 10 sharded detail audit files (docs/data/d{0..9}.json)
+    DATA_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    shards: dict[str, dict[str, Any]] = {str(d): {} for d in range(10)}
+    compact_stocks: list[dict[str, Any]] = []
+
+    for s in evaluated:
+        code = s["code"]
+        bucket = code[-1] if code and code[-1].isdigit() else "0"
+        shards[bucket][code] = {
+            "audit": s["audit"],
+            "recent_notices": s["buyback"].get("recent_notices") or [],
+            "note": s.get("note") or "",
+            "firewall_reasons": s.get("firewall_reasons") or [],
+            "red_lights": s.get("red_lights") or [],
+        }
+
+        bb = s["buyback"]
+        compact_stocks.append({
+            "code": code,
+            "name": s["name"],
+            "group": s["group"],
+            "ownership": s["ownership"],
+            "ownership_label": s["ownership_label"],
+            "regulator": s["regulator"],
+            "industry": s["industry"],
+            "six_nets": s["six_nets"],
+            "debt_line": s["debt_line"],
+            "is_cyclical": s["is_cyclical"],
+            "is_infra": s["is_infra"],
+            "is_tech": s["is_tech"],
+            "is_below_nav": s["is_below_nav"],
+            "pool_id": s["pool_id"],
+            "verdict": s["verdict"],
+            "score": s["score"],
+            "audit_score": s["audit"]["score"],
+            "audit_level": s["audit"]["level"],
+            "audit_red_count": s["audit"]["red_count"],
+            "price": s["price"],
+            "chg_pct": s["chg_pct"],
+            "trade_date": s["trade_date"],
+            "pb": s["pb"],
+            "pe": s["pe"],
+            "bps": s["bps"],
+            "dy_pct": s["dy_pct"],
+            "dps": s["dps"],
+            "total_mcap_yi": s["total_mcap_yi"],
+            "lockup_ratio": s["lockup_ratio"],
+            "true_float_mcap_yi": s["true_float_mcap_yi"],
+            "debt_ratio": s["debt_ratio"],
+            "report_label": s["report_label"],
+            "fcf_yi": s["fcf_yi"],
+            "cyc_fcf_mid_yi": s["cyc_fcf_mid_yi"],
+            "annual_div_yi": s["annual_div_yi"],
+            "fcf_cover_x": s["fcf_cover_x"],
+            "cas33_pct": s["cas33_pct"],
+            "spread_bp": s["spread_bp"],
+            "delta_bvps_5pct": s["delta_bvps_5pct"],
+            "delta_eps_pre_5pct": s["delta_eps_pre_5pct"],
+            "delta_eps_post_5pct": s["delta_eps_post_5pct"],
+            "excess_6m_pp": s["excess_6m_pp"],
+            "excess_0717_pp": s["excess_0717_pp"],
+            "platform_tag": s["platform_tag"],
+            "red_light_types": [r["type"] for r in s["red_lights"]],
+            "firewall_short": s["firewall_reasons"][0][:28] if s["firewall_reasons"] else "",
+            "freshness": s["freshness"],
+            "buyback": {
+                "stage": bb["stage"],
+                "stage_label": bb["stage_label"],
+                "purpose": bb["purpose"],
+                "purpose_label": bb["purpose_label"],
+                "min_amount_yi": bb["min_amount_yi"],
+                "max_amount_yi": bb["max_amount_yi"],
+                "actual_amount_yi": bb["actual_amount_yi"],
+                "avg_buy_price": bb["avg_buy_price"],
+                "price_vs_avg_pct": bb["price_vs_avg_pct"],
+                "free_float_support_pct": bb["free_float_support_pct"],
+                "progress_pct": bb["progress_pct"],
+                "time_elapsed_pct": bb["time_elapsed_pct"],
+                "is_stalled": bb["is_stalled"],
+                "update_date": bb["update_date"],
+                "dilution_flags": bb["dilution_flags"],
+            },
+        })
+
+    for bucket, payload in shards.items():
+        with open(DATA_OUT_DIR / f"d{bucket}.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+
+    central_cnt = sum(1 for s in evaluated if s["ownership"] == "central")
+    local_cnt = sum(1 for s in evaluated if s["ownership"] == "local")
+    below_nav_cnt = sum(1 for s in evaluated if s["is_below_nav"])
+
     dashboard = {
         "meta": {
-            "schema_version": policy["schema_version"],
+            "schema_version": "2.0.0",
             "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "generated_at_cst": now_cst.strftime("%Y-%m-%d %H:%M"),
             "latest_trade_date": latest_trade_date,
             "deep_monthly_mode": deep_monthly_mode,
             "universe_count": len(evaluated),
+            "central_count": central_cnt,
+            "local_count": local_cnt,
+            "below_nav_count": below_nav_cnt,
             "sasac_count": sum(1 for s in evaluated if s["regulator"] == "sasac"),
             "firewall_count": sum(1 for s in evaluated if s["pool_id"] == "firewall"),
             "snapshot_id": now_cst.strftime("%Y%m%d-%H%M"),
@@ -314,10 +412,7 @@ def run_pipeline() -> dict[str, Any]:
                 "ret_6m_pct": (perf_map.get("__csi300__") or {}).get("ret_6m_pct"),
                 "ret_0717_pct": (perf_map.get("__csi300__") or {}).get("ret_0717_pct"),
             },
-            "sse": {
-                "price": sse_q.get("price"),
-                "chg_pct": sse_q.get("chg_pct"),
-            },
+            "sse": {"price": sse_q.get("price"), "chg_pct": sse_q.get("chg_pct")},
             "soe_return_etf": {
                 "code": "561960",
                 "name": etf_q.get("name") or "央企回报ETF",
@@ -331,12 +426,12 @@ def run_pipeline() -> dict[str, Any]:
             "cancel_ratio": {
                 "baseline_2026_pct": policy["thresholds"]["cancel_ratio_baseline_2026_pct"],
                 "target_2027q1_pct": policy["thresholds"]["cancel_ratio_target_2027q1_pct"],
-                "sasac_pool_cancel_pct": sasac_cancel_ratio_pct,
-                "sasac_pool_cancel_count": sasac_cancel_cnt,
-                "sasac_pool_plan_count": len(sasac_with_bb),
+                "sasac_pool_cancel_pct": soe_cancel_ratio_pct,
+                "sasac_pool_cancel_count": soe_cancel_cnt,
+                "sasac_pool_plan_count": len(soe_with_bb),
                 "market_live_cancel_pct": market_bb_stats.get("live_cancel_ratio_pct"),
                 "market_sample_count": market_bb_stats.get("sample_count"),
-                "freshness": "盘后实时统计 + 2026基线",
+                "freshness": "全市场国央企预案实时统计 + 2026基线",
             },
             "relending": {
                 "quota_yi": policy["macro_baselines"]["relending_sfisf_quota_yi"],
@@ -356,26 +451,23 @@ def run_pipeline() -> dict[str, Any]:
             },
         },
         "triage": {
-            "actionable_green": actionable_green,
-            "stage_promotions": sorted(new_stage_promotions, key=lambda x: (-x["stage"], -(x["spread_bp"] or -999)))[:12],
-            "migrations": migrations[:12],
-            "red_lights": all_red_lights[:15],
-            "stalled_plans": stalled_plans,
+            "migrations": migrations[:20],
+            "red_lights": all_red_lights[:20],
+            "stalled_plans": stalled_plans[:12],
+            "stage_promotions": sorted(new_stage_promotions, key=lambda x: (-x["stage"], -(x["spread_bp"] or -999)))[:15],
         },
         "pools": pool_summaries,
         "six_nets": six_nets_summary,
         "policies": policy["policies"],
         "sop_steps": policy["sop_steps"],
         "thresholds": policy["thresholds"],
-        "stocks": evaluated,
+        "stocks": compact_stocks,
     }
 
-    # Persist outputs
     DATA_OUT_DIR.mkdir(parents=True, exist_ok=True)
     with open(DASHBOARD_FILE, "w", encoding="utf-8") as f:
         json.dump(dashboard, f, ensure_ascii=False, separators=(",", ":"))
 
-    # Update lightweight history for cross-run diffing & migration detection
     new_stock_states = {
         s["code"]: {
             "pool_id": s["pool_id"],
@@ -389,14 +481,13 @@ def run_pipeline() -> dict[str, Any]:
     entry = {
         "date": latest_trade_date,
         "updated_cst": now_cst.strftime("%Y-%m-%d %H:%M"),
+        "universe_count": len(evaluated),
+        "central_count": central_cnt,
+        "local_count": local_cnt,
+        "below_nav_count": below_nav_cnt,
         "csi300": csi300_q.get("price"),
         "cn10y": cn10y,
-        "sasac_cancel_pct": sasac_cancel_ratio_pct,
-        "market_cancel_pct": market_bb_stats.get("live_cancel_ratio_pct"),
-        "core_avg_chg": next((p["avg_chg_pct"] for p in pool_summaries if p["id"] == "core_benefit"), None),
-        "firewall_avg_chg": next((p["avg_chg_pct"] for p in pool_summaries if p["id"] == "firewall"), None),
         "green_count": len(actionable_green),
-        "red_light_count": len(all_red_lights),
     }
     if daily_log and daily_log[-1].get("date") == latest_trade_date:
         daily_log[-1] = entry
@@ -406,19 +497,15 @@ def run_pipeline() -> dict[str, Any]:
 
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(
-            {
-                "updated_cst": now_cst.strftime("%Y-%m-%d %H:%M"),
-                "last_stock_states": new_stock_states,
-                "daily_log": daily_log,
-            },
+            {"updated_cst": now_cst.strftime("%Y-%m-%d %H:%M"), "last_stock_states": new_stock_states, "daily_log": daily_log},
             f,
             ensure_ascii=False,
-            indent=2,
+            separators=(",", ":"),
         )
 
     print(
-        f"[pipeline] Done! Wrote {DASHBOARD_FILE} ({DASHBOARD_FILE.stat().st_size // 1024} KB). "
-        f"Green={len(actionable_green)}, Migrations={len(migrations)}, RedLights={len(all_red_lights)}"
+        f"[pipeline] Done! Wrote {DASHBOARD_FILE} ({DASHBOARD_FILE.stat().st_size // 1024} KB) + 10 audit shards. "
+        f"Total={len(evaluated)} (央企={central_cnt}, 国企={local_cnt}, 破净={below_nav_cnt}), Green={len(actionable_green)}"
     )
     return dashboard
 

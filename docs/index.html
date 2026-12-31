@@ -87,6 +87,16 @@
             <button id="pool-search-clear" class="search-clear pressable" type="button" hidden aria-label="清除搜索">✕</button>
           </div>
 
+          <!-- Ownership & Below-NAV Quick Filter Strip -->
+          <div class="quick-filter-row" id="pool-quick-filters" aria-label="属性与破净筛选">
+            <div class="own-filter-group" role="group" aria-label="国企央企筛选">
+              <button class="qf-btn pressable active" type="button" data-own-filter="all">全部 <span class="qf-cnt num" id="qf-cnt-all"></span></button>
+              <button class="qf-btn pressable" type="button" data-own-filter="central">央企 <span class="qf-cnt num" id="qf-cnt-central"></span></button>
+              <button class="qf-btn pressable" type="button" data-own-filter="local">国企 <span class="qf-cnt num" id="qf-cnt-local"></span></button>
+            </div>
+            <button class="qf-btn qf-pb pressable" type="button" id="btn-filter-below-nav" aria-pressed="false">仅看破净 <span class="qf-cnt num" id="qf-cnt-nav"></span></button>
+          </div>
+
           <!-- 26万亿「六张网」交叉切片条 -->
           <div class="slice-section">
             <div class="slice-head">
@@ -223,50 +233,50 @@
         </div>
       </section>
     </main>
-
-    <!-- Native iOS Frosted 4-Tab Bar -->
-    <nav class="tab-bar" id="tab-bar" aria-label="主导航">
-      <button class="tab-btn active" type="button" data-target="triage" aria-selected="true">
-        <span class="tab-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
-            <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
-          </svg>
-          <span id="triage-dot" class="tab-dot" hidden></span>
-        </span>
-        <span class="tab-label">今日分诊</span>
-      </button>
-      <button class="tab-btn" type="button" data-target="pools" aria-selected="false">
-        <span class="tab-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
-            <rect x="3" y="3" width="7" height="7" rx="1.8"></rect>
-            <rect x="14" y="3" width="7" height="7" rx="1.8"></rect>
-            <rect x="3" y="14" width="7" height="7" rx="1.8"></rect>
-            <rect x="14" y="14" width="7" height="7" rx="1.8"></rect>
-          </svg>
-        </span>
-        <span class="tab-label">六池矩阵</span>
-      </button>
-      <button class="tab-btn" type="button" data-target="tracker" aria-selected="false">
-        <span class="tab-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
-            <path d="M12 20V10"></path>
-            <path d="M18 20V4"></path>
-            <path d="M6 20v-4"></path>
-          </svg>
-        </span>
-        <span class="tab-label">六级追踪</span>
-      </button>
-      <button class="tab-btn" type="button" data-target="verifier" aria-selected="false">
-        <span class="tab-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-            <path d="m9 12 2 2 4-4"></path>
-          </svg>
-        </span>
-        <span class="tab-label">3秒排雷</span>
-      </button>
-    </nav>
   </div>
+
+  <!-- Native iOS Frosted 4-Tab Bar (Direct child of body so fixed bottom:0 is NEVER trapped by #app-shell transforms!) -->
+  <nav class="tab-bar" id="tab-bar" aria-label="主导航">
+    <button class="tab-btn active" type="button" data-target="triage" aria-selected="true">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+        </svg>
+        <span id="triage-dot" class="tab-dot" hidden></span>
+      </span>
+      <span class="tab-label">今日分诊</span>
+    </button>
+    <button class="tab-btn" type="button" data-target="pools" aria-selected="false">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+          <rect x="3" y="3" width="7" height="7" rx="1.8"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1.8"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.8"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.8"></rect>
+        </svg>
+      </span>
+      <span class="tab-label">六池矩阵</span>
+    </button>
+    <button class="tab-btn" type="button" data-target="tracker" aria-selected="false">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+          <path d="M12 20V10"></path>
+          <path d="M18 20V4"></path>
+          <path d="M6 20v-4"></path>
+        </svg>
+      </span>
+      <span class="tab-label">六级追踪</span>
+    </button>
+    <button class="tab-btn" type="button" data-target="verifier" aria-selected="false">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+      </span>
+      <span class="tab-label">3秒排雷</span>
+    </button>
+  </nav>
 
   <!-- Draggable iOS Bottom Sheet: Stock Detail & Stress Test -->
   <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
