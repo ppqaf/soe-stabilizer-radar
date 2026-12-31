@@ -1,5 +1,5 @@
 {
-  "updated_cst": "2026-12-31 14:33",
+  "updated_cst": "2026-12-31 14:38",
   "last_stock_states": {
     "600028": {
       "pool_id": "core_benefit",
@@ -22,7 +22,7 @@
     "600970": {
       "pool_id": "core_benefit",
       "stage": 0,
-      "pb": 0.92,
+      "pb": 0.91,
       "red_light_types": []
     },
     "600019": {
@@ -78,7 +78,7 @@
     "001979": {
       "pool_id": "redline_unlock",
       "stage": 6,
-      "pb": 0.72,
+      "pb": 0.71,
       "red_light_types": []
     },
     "601600": {
@@ -97,6 +97,12 @@
       "pool_id": "redline_unlock",
       "stage": 0,
       "pb": 1.63,
+      "red_light_types": []
+    },
+    "600938": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.79,
       "red_light_types": []
     },
     "601991": {
@@ -266,7 +272,7 @@
     "600406": {
       "pool_id": "dual_tech",
       "stage": 4,
-      "pb": 3.87,
+      "pb": 3.86,
       "red_light_types": [
         "dilution"
       ]
@@ -274,13 +280,13 @@
     "600760": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 5.35,
+      "pb": 5.36,
       "red_light_types": []
     },
     "600584": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 3.04,
+      "pb": 3.03,
       "red_light_types": []
     },
     "002179": {
@@ -294,7 +300,7 @@
     "603019": {
       "pool_id": "dual_tech",
       "stage": 4,
-      "pb": 5.08,
+      "pb": 5.07,
       "red_light_types": [
         "dilution"
       ]
@@ -308,7 +314,7 @@
     "000831": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 8.72,
+      "pb": 8.71,
       "red_light_types": []
     },
     "002916": {
@@ -320,7 +326,7 @@
     "003031": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 5.07,
+      "pb": 5.06,
       "red_light_types": []
     },
     "688375": {
@@ -332,13 +338,13 @@
     "000962": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 4.21,
+      "pb": 4.2,
       "red_light_types": []
     },
     "002281": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 4.98,
+      "pb": 4.97,
       "red_light_types": []
     },
     "688396": {
@@ -350,19 +356,19 @@
     "688146": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 9.86,
+      "pb": 9.84,
       "red_light_types": []
     },
     "301269": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 9.51,
+      "pb": 9.47,
       "red_light_types": []
     },
     "002371": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 8.85,
+      "pb": 8.81,
       "red_light_types": []
     },
     "688981": {
@@ -376,7 +382,7 @@
     "600206": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 7.19,
+      "pb": 7.16,
       "red_light_types": [
         "cashflow"
       ]
@@ -384,7 +390,7 @@
     "688041": {
       "pool_id": "dual_tech",
       "stage": 4,
-      "pb": 16.98,
+      "pb": 16.94,
       "red_light_types": [
         "cashflow",
         "dilution"
@@ -393,7 +399,7 @@
     "601598": {
       "pool_id": "overheated",
       "stage": 5,
-      "pb": 1.36,
+      "pb": 1.37,
       "red_light_types": [
         "dilution"
       ]
@@ -402,7 +408,9 @@
       "pool_id": "overheated",
       "stage": 0,
       "pb": 2.58,
-      "red_light_types": []
+      "red_light_types": [
+        "overheated"
+      ]
     },
     "600782": {
       "pool_id": "neutral_soe",
@@ -432,12 +440,6 @@
       "pool_id": "neutral_soe",
       "stage": 0,
       "pb": 1.66,
-      "red_light_types": []
-    },
-    "600938": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 1.79,
       "red_light_types": []
     },
     "601857": {
@@ -473,7 +475,7 @@
     "002116": {
       "pool_id": "neutral_soe",
       "stage": 0,
-      "pb": 1.39,
+      "pb": 1.38,
       "red_light_types": []
     },
     "600737": {
@@ -509,7 +511,7 @@
     "000423": {
       "pool_id": "neutral_soe",
       "stage": 6,
-      "pb": 3.57,
+      "pb": 3.58,
       "red_light_types": []
     },
     "601888": {
@@ -530,6 +532,12 @@
       "pb": 3.33,
       "red_light_types": []
     },
+    "600489": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.85,
+      "red_light_types": []
+    },
     "600025": {
       "pool_id": "neutral_soe",
       "stage": 0,
@@ -545,19 +553,13 @@
     "600482": {
       "pool_id": "neutral_soe",
       "stage": 0,
-      "pb": 1.7,
+      "pb": 1.69,
       "red_light_types": []
     },
     "000151": {
       "pool_id": "neutral_soe",
       "stage": 0,
-      "pb": 3.74,
-      "red_light_types": []
-    },
-    "600489": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 2.86,
+      "pb": 3.75,
       "red_light_types": []
     },
     "601179": {
@@ -595,13 +597,13 @@
     "601006": {
       "pool_id": "firewall",
       "stage": 5,
-      "pb": 0.6,
+      "pb": 0.59,
       "red_light_types": []
     },
     "601398": {
       "pool_id": "firewall",
       "stage": 0,
-      "pb": 0.79,
+      "pb": 0.8,
       "red_light_types": []
     },
     "601939": {
@@ -631,7 +633,7 @@
     "601816": {
       "pool_id": "firewall",
       "stage": 6,
-      "pb": 1.32,
+      "pb": 1.33,
       "red_light_types": []
     },
     "601628": {
@@ -679,13 +681,13 @@
     "000898": {
       "pool_id": "firewall",
       "stage": 0,
-      "pb": 0.38,
+      "pb": 0.37,
       "red_light_types": []
     },
     "601005": {
       "pool_id": "firewall",
       "stage": 2,
-      "pb": 0.69,
+      "pb": 0.68,
       "red_light_types": []
     },
     "600876": {
@@ -697,7 +699,7 @@
     "300374": {
       "pool_id": "firewall",
       "stage": 0,
-      "pb": 3.39,
+      "pb": 3.4,
       "red_light_types": []
     },
     "000069": {
@@ -710,15 +712,15 @@
   "daily_log": [
     {
       "date": "2026-12-31",
-      "updated_cst": "2026-12-31 14:33",
-      "csi300": 3985.63,
+      "updated_cst": "2026-12-31 14:38",
+      "csi300": 3982.05,
       "cn10y": 1.5589,
       "sasac_cancel_pct": 40.0,
       "market_cancel_pct": 28.8,
-      "core_avg_chg": 1.1,
-      "firewall_avg_chg": -0.86,
+      "core_avg_chg": 1.06,
+      "firewall_avg_chg": -0.9,
       "green_count": 4,
-      "red_light_count": 23
+      "red_light_count": 24
     }
   ]
 }
