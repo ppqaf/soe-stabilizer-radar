@@ -1,5 +1,5 @@
 {
-  "updated_cst": "2026-12-31 16:30",
+  "updated_cst": "2026-12-31 23:38",
   "last_stock_states": {
     "600028": {
       "pool_id": "core_benefit",
@@ -99,12 +99,6 @@
       "pb": 1.62,
       "red_light_types": []
     },
-    "600938": {
-      "pool_id": "redline_unlock",
-      "stage": 0,
-      "pb": 1.78,
-      "red_light_types": []
-    },
     "601991": {
       "pool_id": "redline_unlock",
       "stage": 0,
@@ -127,12 +121,6 @@
       "pool_id": "redline_unlock",
       "stage": 6,
       "pb": 1.37,
-      "red_light_types": []
-    },
-    "601872": {
-      "pool_id": "redline_unlock",
-      "stage": 6,
-      "pb": 2.8,
       "red_light_types": []
     },
     "600328": {
@@ -168,22 +156,6 @@
       "stage": 0,
       "pb": 1.02,
       "red_light_types": []
-    },
-    "600026": {
-      "pool_id": "redline_unlock",
-      "stage": 0,
-      "pb": 2.08,
-      "red_light_types": [
-        "cashflow"
-      ]
-    },
-    "600428": {
-      "pool_id": "redline_unlock",
-      "stage": 0,
-      "pb": 2.07,
-      "red_light_types": [
-        "cashflow"
-      ]
     },
     "600048": {
       "pool_id": "dual_infra",
@@ -396,19 +368,93 @@
         "dilution"
       ]
     },
-    "601598": {
+    "601857": {
       "pool_id": "overheated",
-      "stage": 5,
-      "pb": 1.36,
+      "stage": 0,
+      "pb": 1.45,
       "red_light_types": [
-        "dilution"
+        "overheated"
       ]
     },
     "601088": {
       "pool_id": "overheated",
       "stage": 0,
       "pb": 2.58,
+      "red_light_types": []
+    },
+    "601598": {
+      "pool_id": "overheated",
+      "stage": 5,
+      "pb": 1.36,
       "red_light_types": [
+        "dilution",
+        "overheated"
+      ]
+    },
+    "601728": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 1.43,
+      "red_light_types": [
+        "overheated"
+      ]
+    },
+    "601872": {
+      "pool_id": "overheated",
+      "stage": 6,
+      "pb": 2.8,
+      "red_light_types": [
+        "overheated"
+      ]
+    },
+    "003816": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.0,
+      "red_light_types": [
+        "overheated"
+      ]
+    },
+    "000400": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.11,
+      "red_light_types": [
+        "overheated"
+      ]
+    },
+    "600026": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.08,
+      "red_light_types": [
+        "cashflow",
+        "overheated"
+      ]
+    },
+    "600312": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.78,
+      "red_light_types": [
+        "overheated"
+      ]
+    },
+    "600428": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.07,
+      "red_light_types": [
+        "cashflow",
+        "overheated"
+      ]
+    },
+    "600150": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 1.9,
+      "red_light_types": [
+        "cashflow",
         "overheated"
       ]
     },
@@ -436,16 +482,22 @@
       "pb": 1.18,
       "red_light_types": []
     },
+    "600995": {
+      "pool_id": "neutral_soe",
+      "stage": 4,
+      "pb": 1.57,
+      "red_light_types": []
+    },
     "600941": {
       "pool_id": "neutral_soe",
       "stage": 0,
       "pb": 1.66,
       "red_light_types": []
     },
-    "601857": {
+    "600938": {
       "pool_id": "neutral_soe",
       "stage": 0,
-      "pb": 1.45,
+      "pb": 1.78,
       "red_light_types": []
     },
     "000999": {
@@ -466,12 +518,6 @@
       "pb": 1.19,
       "red_light_types": []
     },
-    "601728": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 1.43,
-      "red_light_types": []
-    },
     "002116": {
       "pool_id": "neutral_soe",
       "stage": 0,
@@ -488,12 +534,6 @@
       "pool_id": "neutral_soe",
       "stage": 0,
       "pb": 0.53,
-      "red_light_types": []
-    },
-    "600995": {
-      "pool_id": "neutral_soe",
-      "stage": 4,
-      "pb": 1.57,
       "red_light_types": []
     },
     "002080": {
@@ -520,12 +560,6 @@
       "pb": 1.85,
       "red_light_types": []
     },
-    "003816": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 2.0,
-      "red_light_types": []
-    },
     "600900": {
       "pool_id": "neutral_soe",
       "stage": 0,
@@ -536,12 +570,6 @@
       "pool_id": "neutral_soe",
       "stage": 0,
       "pb": 2.97,
-      "red_light_types": []
-    },
-    "000400": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 2.11,
       "red_light_types": []
     },
     "600482": {
@@ -567,20 +595,6 @@
       "stage": 0,
       "pb": 2.16,
       "red_light_types": []
-    },
-    "600312": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 2.78,
-      "red_light_types": []
-    },
-    "600150": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 1.9,
-      "red_light_types": [
-        "cashflow"
-      ]
     },
     "601658": {
       "pool_id": "firewall",
@@ -634,7 +648,9 @@
       "pool_id": "firewall",
       "stage": 6,
       "pb": 1.33,
-      "red_light_types": []
+      "red_light_types": [
+        "overheated"
+      ]
     },
     "601628": {
       "pool_id": "firewall",
@@ -686,7 +702,7 @@
     },
     "601005": {
       "pool_id": "firewall",
-      "stage": 2,
+      "stage": 3,
       "pb": 0.68,
       "red_light_types": []
     },
@@ -712,15 +728,15 @@
   "daily_log": [
     {
       "date": "2026-12-31",
-      "updated_cst": "2026-12-31 16:30",
+      "updated_cst": "2026-12-31 23:38",
       "csi300": 3985.8,
-      "cn10y": 1.5589,
+      "cn10y": 1.5641,
       "sasac_cancel_pct": 40.0,
-      "market_cancel_pct": 29.0,
+      "market_cancel_pct": 28.4,
       "core_avg_chg": 1.1,
       "firewall_avg_chg": -0.71,
       "green_count": 4,
-      "red_light_count": 24
+      "red_light_count": 33
     }
   ]
 }
