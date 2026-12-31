@@ -1,5 +1,5 @@
 {
-  "updated_cst": "2026-12-31 15:19",
+  "updated_cst": "2026-12-31 16:30",
   "last_stock_states": {
     "600028": {
       "pool_id": "core_benefit",
@@ -78,7 +78,7 @@
     "001979": {
       "pool_id": "redline_unlock",
       "stage": 6,
-      "pb": 0.71,
+      "pb": 0.72,
       "red_light_types": []
     },
     "601600": {
@@ -102,7 +102,7 @@
     "600938": {
       "pool_id": "redline_unlock",
       "stage": 0,
-      "pb": 1.79,
+      "pb": 1.78,
       "red_light_types": []
     },
     "601991": {
@@ -272,7 +272,7 @@
     "600406": {
       "pool_id": "dual_tech",
       "stage": 4,
-      "pb": 3.86,
+      "pb": 3.87,
       "red_light_types": [
         "dilution"
       ]
@@ -300,7 +300,7 @@
     "603019": {
       "pool_id": "dual_tech",
       "stage": 4,
-      "pb": 5.07,
+      "pb": 5.08,
       "red_light_types": [
         "dilution"
       ]
@@ -382,7 +382,7 @@
     "600206": {
       "pool_id": "dual_tech",
       "stage": 0,
-      "pb": 7.16,
+      "pb": 7.19,
       "red_light_types": [
         "cashflow"
       ]
@@ -399,7 +399,7 @@
     "601598": {
       "pool_id": "overheated",
       "stage": 5,
-      "pb": 1.37,
+      "pb": 1.36,
       "red_light_types": [
         "dilution"
       ]
@@ -440,12 +440,6 @@
       "pool_id": "neutral_soe",
       "stage": 0,
       "pb": 1.66,
-      "red_light_types": []
-    },
-    "600938": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 1.78,
       "red_light_types": []
     },
     "601857": {
@@ -538,12 +532,6 @@
       "pb": 3.34,
       "red_light_types": []
     },
-    "600489": {
-      "pool_id": "neutral_soe",
-      "stage": 0,
-      "pb": 2.85,
-      "red_light_types": []
-    },
     "600025": {
       "pool_id": "neutral_soe",
       "stage": 0,
@@ -559,7 +547,7 @@
     "600482": {
       "pool_id": "neutral_soe",
       "stage": 0,
-      "pb": 1.69,
+      "pb": 1.7,
       "red_light_types": []
     },
     "000151": {
@@ -693,7 +681,7 @@
     "000898": {
       "pool_id": "firewall",
       "stage": 0,
-      "pb": 0.37,
+      "pb": 0.38,
       "red_light_types": []
     },
     "601005": {
@@ -724,11 +712,11 @@
   "daily_log": [
     {
       "date": "2026-12-31",
-      "updated_cst": "2026-12-31 15:19",
+      "updated_cst": "2026-12-31 16:30",
       "csi300": 3985.8,
       "cn10y": 1.5589,
       "sasac_cancel_pct": 40.0,
-      "market_cancel_pct": 28.8,
+      "market_cancel_pct": 29.0,
       "core_avg_chg": 1.1,
       "firewall_avg_chg": -0.71,
       "green_count": 4,
