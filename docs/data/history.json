@@ -1,0 +1,724 @@
+{
+  "updated_cst": "2026-12-31 14:33",
+  "last_stock_states": {
+    "600028": {
+      "pool_id": "core_benefit",
+      "stage": 5,
+      "pb": 0.86,
+      "red_light_types": []
+    },
+    "000625": {
+      "pool_id": "core_benefit",
+      "stage": 4,
+      "pb": 0.84,
+      "red_light_types": []
+    },
+    "600449": {
+      "pool_id": "core_benefit",
+      "stage": 5,
+      "pb": 0.64,
+      "red_light_types": []
+    },
+    "600970": {
+      "pool_id": "core_benefit",
+      "stage": 0,
+      "pb": 0.92,
+      "red_light_types": []
+    },
+    "600019": {
+      "pool_id": "core_benefit",
+      "stage": 5,
+      "pb": 0.65,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "600787": {
+      "pool_id": "core_benefit",
+      "stage": 5,
+      "pb": 0.71,
+      "red_light_types": []
+    },
+    "000786": {
+      "pool_id": "core_benefit",
+      "stage": 0,
+      "pb": 0.97,
+      "red_light_types": []
+    },
+    "600050": {
+      "pool_id": "core_benefit",
+      "stage": 0,
+      "pb": 0.8,
+      "red_light_types": []
+    },
+    "000028": {
+      "pool_id": "core_benefit",
+      "stage": 0,
+      "pb": 0.69,
+      "red_light_types": []
+    },
+    "000778": {
+      "pool_id": "core_benefit",
+      "stage": 0,
+      "pb": 0.52,
+      "red_light_types": []
+    },
+    "601117": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 0.66,
+      "red_light_types": []
+    },
+    "601919": {
+      "pool_id": "redline_unlock",
+      "stage": 5,
+      "pb": 1.21,
+      "red_light_types": []
+    },
+    "001979": {
+      "pool_id": "redline_unlock",
+      "stage": 6,
+      "pb": 0.72,
+      "red_light_types": []
+    },
+    "601600": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.55,
+      "red_light_types": []
+    },
+    "600011": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.85,
+      "red_light_types": []
+    },
+    "600795": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.63,
+      "red_light_types": []
+    },
+    "601991": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 2.07,
+      "red_light_types": []
+    },
+    "601866": {
+      "pool_id": "redline_unlock",
+      "stage": 6,
+      "pb": 1.0,
+      "red_light_types": []
+    },
+    "601898": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.18,
+      "red_light_types": []
+    },
+    "601975": {
+      "pool_id": "redline_unlock",
+      "stage": 6,
+      "pb": 1.37,
+      "red_light_types": []
+    },
+    "601872": {
+      "pool_id": "redline_unlock",
+      "stage": 6,
+      "pb": 2.8,
+      "red_light_types": []
+    },
+    "600328": {
+      "pool_id": "redline_unlock",
+      "stage": 5,
+      "pb": 0.64,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "600875": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.51,
+      "red_light_types": []
+    },
+    "601985": {
+      "pool_id": "redline_unlock",
+      "stage": 4,
+      "pb": 1.71,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "600058": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.8,
+      "red_light_types": []
+    },
+    "600905": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 1.02,
+      "red_light_types": []
+    },
+    "600026": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 2.08,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "600428": {
+      "pool_id": "redline_unlock",
+      "stage": 0,
+      "pb": 2.07,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "600048": {
+      "pool_id": "dual_infra",
+      "stage": 6,
+      "pb": 0.32,
+      "red_light_types": []
+    },
+    "601390": {
+      "pool_id": "dual_infra",
+      "stage": 5,
+      "pb": 0.34,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601800": {
+      "pool_id": "dual_infra",
+      "stage": 6,
+      "pb": 0.38,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601618": {
+      "pool_id": "dual_infra",
+      "stage": 4,
+      "pb": 0.52,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601668": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 0.41,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601186": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 0.31,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601669": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 0.55,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601868": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 0.87,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601611": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 1.19,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601068": {
+      "pool_id": "dual_infra",
+      "stage": 0,
+      "pb": 4.16,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "600498": {
+      "pool_id": "dual_tech",
+      "stage": 6,
+      "pb": 2.08,
+      "red_light_types": []
+    },
+    "600406": {
+      "pool_id": "dual_tech",
+      "stage": 4,
+      "pb": 3.87,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "600760": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 5.35,
+      "red_light_types": []
+    },
+    "600584": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 3.04,
+      "red_light_types": []
+    },
+    "002179": {
+      "pool_id": "dual_tech",
+      "stage": 5,
+      "pb": 2.97,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "603019": {
+      "pool_id": "dual_tech",
+      "stage": 4,
+      "pb": 5.08,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "600893": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 2.31,
+      "red_light_types": []
+    },
+    "000831": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 8.72,
+      "red_light_types": []
+    },
+    "002916": {
+      "pool_id": "dual_tech",
+      "stage": 2,
+      "pb": 6.11,
+      "red_light_types": []
+    },
+    "003031": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 5.07,
+      "red_light_types": []
+    },
+    "688375": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 5.15,
+      "red_light_types": []
+    },
+    "000962": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 4.21,
+      "red_light_types": []
+    },
+    "002281": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 4.98,
+      "red_light_types": []
+    },
+    "688396": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 2.64,
+      "red_light_types": []
+    },
+    "688146": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 9.86,
+      "red_light_types": []
+    },
+    "301269": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 9.51,
+      "red_light_types": []
+    },
+    "002371": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 8.85,
+      "red_light_types": []
+    },
+    "688981": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 5.54,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "600206": {
+      "pool_id": "dual_tech",
+      "stage": 0,
+      "pb": 7.19,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "688041": {
+      "pool_id": "dual_tech",
+      "stage": 4,
+      "pb": 16.98,
+      "red_light_types": [
+        "cashflow",
+        "dilution"
+      ]
+    },
+    "601598": {
+      "pool_id": "overheated",
+      "stage": 5,
+      "pb": 1.36,
+      "red_light_types": [
+        "dilution"
+      ]
+    },
+    "601088": {
+      "pool_id": "overheated",
+      "stage": 0,
+      "pb": 2.58,
+      "red_light_types": []
+    },
+    "600782": {
+      "pool_id": "neutral_soe",
+      "stage": 2,
+      "pb": 0.31,
+      "red_light_types": []
+    },
+    "001965": {
+      "pool_id": "neutral_soe",
+      "stage": 6,
+      "pb": 1.06,
+      "red_light_types": []
+    },
+    "001872": {
+      "pool_id": "neutral_soe",
+      "stage": 6,
+      "pb": 1.11,
+      "red_light_types": []
+    },
+    "600027": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.18,
+      "red_light_types": []
+    },
+    "600941": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.66,
+      "red_light_types": []
+    },
+    "600938": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.79,
+      "red_light_types": []
+    },
+    "601857": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.46,
+      "red_light_types": []
+    },
+    "000999": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.0,
+      "red_light_types": []
+    },
+    "601766": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.15,
+      "red_light_types": []
+    },
+    "600511": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.19,
+      "red_light_types": []
+    },
+    "601728": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.43,
+      "red_light_types": []
+    },
+    "002116": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.39,
+      "red_light_types": []
+    },
+    "600737": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.22,
+      "red_light_types": []
+    },
+    "000825": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 0.53,
+      "red_light_types": []
+    },
+    "600995": {
+      "pool_id": "neutral_soe",
+      "stage": 4,
+      "pb": 1.58,
+      "red_light_types": []
+    },
+    "002080": {
+      "pool_id": "neutral_soe",
+      "stage": 6,
+      "pb": 2.02,
+      "red_light_types": []
+    },
+    "000800": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 0.97,
+      "red_light_types": []
+    },
+    "000423": {
+      "pool_id": "neutral_soe",
+      "stage": 6,
+      "pb": 3.57,
+      "red_light_types": []
+    },
+    "601888": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.84,
+      "red_light_types": []
+    },
+    "003816": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.0,
+      "red_light_types": []
+    },
+    "600900": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 3.33,
+      "red_light_types": []
+    },
+    "600025": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.97,
+      "red_light_types": []
+    },
+    "000400": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.11,
+      "red_light_types": []
+    },
+    "600482": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.7,
+      "red_light_types": []
+    },
+    "000151": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 3.74,
+      "red_light_types": []
+    },
+    "600489": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.86,
+      "red_light_types": []
+    },
+    "601179": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.16,
+      "red_light_types": []
+    },
+    "600312": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 2.78,
+      "red_light_types": []
+    },
+    "600150": {
+      "pool_id": "neutral_soe",
+      "stage": 0,
+      "pb": 1.9,
+      "red_light_types": [
+        "cashflow"
+      ]
+    },
+    "601658": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.67,
+      "red_light_types": []
+    },
+    "601328": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.67,
+      "red_light_types": []
+    },
+    "601006": {
+      "pool_id": "firewall",
+      "stage": 5,
+      "pb": 0.6,
+      "red_light_types": []
+    },
+    "601398": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.79,
+      "red_light_types": []
+    },
+    "601939": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.84,
+      "red_light_types": []
+    },
+    "601988": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.81,
+      "red_light_types": []
+    },
+    "601288": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.93,
+      "red_light_types": []
+    },
+    "601319": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 1.02,
+      "red_light_types": []
+    },
+    "601816": {
+      "pool_id": "firewall",
+      "stage": 6,
+      "pb": 1.32,
+      "red_light_types": []
+    },
+    "601628": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 1.52,
+      "red_light_types": []
+    },
+    "601333": {
+      "pool_id": "firewall",
+      "stage": 5,
+      "pb": 0.81,
+      "red_light_types": []
+    },
+    "600125": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.89,
+      "red_light_types": []
+    },
+    "001213": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.77,
+      "red_light_types": []
+    },
+    "601718": {
+      "pool_id": "firewall",
+      "stage": 6,
+      "pb": 0.55,
+      "red_light_types": []
+    },
+    "000877": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.19,
+      "red_light_types": []
+    },
+    "601106": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 3.78,
+      "red_light_types": []
+    },
+    "000898": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 0.38,
+      "red_light_types": []
+    },
+    "601005": {
+      "pool_id": "firewall",
+      "stage": 2,
+      "pb": 0.69,
+      "red_light_types": []
+    },
+    "600876": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 1.72,
+      "red_light_types": []
+    },
+    "300374": {
+      "pool_id": "firewall",
+      "stage": 0,
+      "pb": 3.39,
+      "red_light_types": []
+    },
+    "000069": {
+      "pool_id": "firewall",
+      "stage": 2,
+      "pb": 0.27,
+      "red_light_types": []
+    }
+  },
+  "daily_log": [
+    {
+      "date": "2026-12-31",
+      "updated_cst": "2026-12-31 14:33",
+      "csi300": 3985.63,
+      "cn10y": 1.5589,
+      "sasac_cancel_pct": 40.0,
+      "market_cancel_pct": 28.8,
+      "core_avg_chg": 1.1,
+      "firewall_avg_chg": -0.86,
+      "green_count": 4,
+      "red_light_count": 23
+    }
+  ]
+}

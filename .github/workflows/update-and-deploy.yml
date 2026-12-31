@@ -1,0 +1,75 @@
+name: SOE Stabilizer Radar Auto-Update & GitHub Pages Deploy
+
+on:
+  schedule:
+    # Mon-Fri Beijing Time (UTC+8):
+    # 07:35 UTC = 15:35 CST (A-share EOD valuation, PB percentiles & CSI300 excess return)
+    # 11:45 UTC = 19:45 CST (Evening announcement peak sweep #1)
+    # 14:15 UTC = 22:15 CST (Evening announcement peak sweep #2 + monthly first-3-trading-days deep scan)
+    - cron: '35 7 * * 1-5'
+    - cron: '45 11 * * 1-5'
+    - cron: '15 14 * * 1-5'
+  workflow_dispatch:
+  push:
+    branches: ['main']
+    paths-ignore:
+      - 'README.md'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'soe-stabilizer-pages'
+  cancel-in-progress: false
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run quantitative model unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Fetch live A-share quotes, F10, Treasury yields, buybacks & notices
+        run: python3 -m engine.run update
+
+      - name: Commit updated data snapshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/dashboard.json docs/data/history.json
+          if ! git diff --cached --quiet; then
+            LATEST_DATE=$(python3 -c "import json; print(json.load(open('docs/data/dashboard.json'))['meta']['latest_trade_date'])")
+            git commit -m "chore(data): auto-update SOE radar ${LATEST_DATE} [skip ci]"
+            git push
+          else
+            echo "No data changes to commit."
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'docs'
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: update-and-deploy
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

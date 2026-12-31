@@ -1,0 +1,1775 @@
+import {
+  tweenNumber,
+  syncSegmentThumb,
+  bindPullToRefresh,
+  createSheetController,
+} from './motion.js';
+import {
+  calcCas33Pct,
+  calcDebtBuybackImpact,
+  calcFcfCoverX,
+  parseAnnouncementText,
+  runThreeSecondVerdict,
+  TERMINAL_LOAN_RATE,
+} from './verifier.js';
+
+const STORAGE_KEYS = {
+  theme: 'soe_radar_theme_v1',
+  lastSeen: 'soe_radar_last_seen_v1',
+  ghToken: 'soe_radar_gh_pat_v1',
+};
+
+const TAB_TITLES = {
+  triage: '今日分诊',
+  pools: '六池矩阵',
+  tracker: '六级追踪',
+  verifier: '3秒排雷',
+};
+
+const STAGE_SHORT = ['1提议', '2预案', '3签约', '4实买', '5买完', '6注销★'];
+
+const state = {
+  data: null,
+  stockMap: new Map(),
+  activeTab: 'triage',
+  activePool: 'core_benefit',
+  activeSixNet: null,
+  searchQuery: '',
+  trackerFilter: 'all',
+  liveSyncedAt: null,
+  liveSyncedCount: 0,
+  diffCodes: new Set(),
+  diffSummary: '',
+  prevSeenBackup: null,
+  verifierStock: null,
+  verifierClearBackup: null,
+  tokenClearArmed: false,
+  openStockCode: null,
+};
+
+let stockSheetCtrl = null;
+let settingsSheetCtrl = null;
+let toastTimer = null;
+
+// --- Helpers ---
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtNum(v, digits = 2, suffix = '') {
+  if (v == null || Number.isNaN(Number(v))) return '--';
+  return `${Number(v).toFixed(digits)}${suffix}`;
+}
+
+function fmtSigned(v, digits = 2, suffix = '') {
+  if (v == null || Number.isNaN(Number(v))) return '--';
+  const n = Number(v);
+  return `${n > 0 ? '+' : ''}${n.toFixed(digits)}${suffix}`;
+}
+
+function chgClass(v) {
+  if (v == null || Number(v) === 0) return 'flat';
+  return Number(v) > 0 ? 'up' : 'down';
+}
+
+function badgeClass(level) {
+  if (level === 'green') return 'badge-green';
+  if (level === 'amber') return 'badge-amber';
+  if (level === 'red') return 'badge-red';
+  if (level === 'blue') return 'badge-blue';
+  return 'badge-gray';
+}
+
+function tencentSym(code) {
+  if (code.startsWith('sh') || code.startsWith('sz') || code.startsWith('bj')) return code;
+  if (code.startsWith('6') || code.startsWith('9') || code.startsWith('5')) return `sh${code}`;
+  if (code.startsWith('8') || code.startsWith('4')) return `bj${code}`;
+  return `sz${code}`;
+}
+
+function getBeijingClock() {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const cst = new Date(utc + 8 * 3600000);
+  const hh = String(cst.getHours()).padStart(2, '0');
+  const mm = String(cst.getMinutes()).padStart(2, '0');
+  const day = cst.getDay();
+  const mins = cst.getHours() * 60 + cst.getMinutes();
+  const isWeekday = day >= 1 && day <= 5;
+  let phase = '休市快照';
+  if (isWeekday && ((mins >= 570 && mins <= 690) || (mins >= 780 && mins <= 900))) {
+    phase = '盘中交易';
+  } else if (isWeekday && mins >= 960 && mins <= 1320) {
+    phase = '公告高峰';
+  } else if (isWeekday && mins > 900 && mins < 960) {
+    phase = '盘后清算';
+  }
+  return { hm: `${hh}:${mm}`, phase, isWeekday };
+}
+
+function showToast(msg, actionLabel = null, onAction = null, duration = 3400) {
+  const toast = document.getElementById('toast');
+  const msgEl = document.getElementById('toast-msg');
+  const btn = document.getElementById('toast-action');
+  if (!toast || !msgEl) return;
+
+  clearTimeout(toastTimer);
+  msgEl.textContent = msg;
+  if (actionLabel && onAction) {
+    btn.textContent = actionLabel;
+    btn.hidden = false;
+    btn.onclick = () => {
+      onAction();
+      hideToast();
+    };
+  } else {
+    btn.hidden = true;
+    btn.onclick = null;
+  }
+
+  toast.hidden = false;
+  requestAnimationFrame(() => toast.classList.add('show'));
+  toastTimer = setTimeout(hideToast, duration);
+}
+
+function hideToast() {
+  const toast = document.getElementById('toast');
+  if (!toast) return;
+  toast.classList.remove('show');
+  setTimeout(() => {
+    if (!toast.classList.contains('show')) toast.hidden = true;
+  }, 260);
+}
+
+// --- Theme Management (Follow iOS Auto + 1-tap override) ---
+function initTheme() {
+  const saved = localStorage.getItem(STORAGE_KEYS.theme) || 'auto';
+  applyTheme(saved, false);
+  document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'auto';
+    const next = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto';
+    applyTheme(next, true);
+  });
+}
+
+function applyTheme(mode, notify) {
+  document.documentElement.setAttribute('data-theme', mode);
+  localStorage.setItem(STORAGE_KEYS.theme, mode);
+  const icon = document.getElementById('theme-icon');
+  if (icon) {
+    if (mode === 'dark') {
+      icon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
+    } else if (mode === 'light') {
+      icon.innerHTML =
+        '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+    } else {
+      icon.innerHTML =
+        '<circle cx="12" cy="12" r="9"></circle><path d="M12 3v18"></path><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"></path>';
+    }
+  }
+  if (notify) {
+    const names = { auto: '跟随 iOS 系统外观', dark: '深色驾驶舱模式', light: '浅色通透模式' };
+    showToast(names[mode] || mode, null, null, 1800);
+  }
+}
+
+// --- Zero-Config Direct Tencent Live Quote Sync via JSONP Script Injection ---
+function loadTencentBatch(symbols) {
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = `https://qt.gtimg.cn/q=${symbols.join(',')}&_t=${Date.now()}`;
+    script.charset = 'gbk';
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(0);
+    }, 6500);
+    function cleanup() {
+      clearTimeout(timer);
+      script.remove();
+    }
+    script.onload = () => {
+      cleanup();
+      resolve(symbols.length);
+    };
+    script.onerror = () => {
+      cleanup();
+      resolve(0);
+    };
+    document.head.appendChild(script);
+  });
+}
+
+async function syncDirectLiveQuotes() {
+  if (!state.data) return 0;
+  const stocks = state.data.stocks || [];
+  const syms = stocks.map((s) => tencentSym(s.code));
+  const benchSyms = ['sh000300', 'sh000001', 'sh561960'];
+  const all = [...syms, ...benchSyms];
+
+  const batches = [];
+  for (let i = 0; i < all.length; i += 45) {
+    batches.push(loadTencentBatch(all.slice(i, i + 45)));
+  }
+  await Promise.all(batches);
+
+  let updated = 0;
+  for (const s of stocks) {
+    const sym = tencentSym(s.code);
+    const raw = window[`v_${sym}`];
+    if (!raw || typeof raw !== 'string') continue;
+    const f = raw.split('~');
+    if (f.length < 47) continue;
+    const px = parseFloat(f[3]);
+    const prev = parseFloat(f[4]);
+    const chg = parseFloat(f[32]);
+    const pe = parseFloat(f[39]);
+    const pb = parseFloat(f[46]);
+    const mcap = parseFloat(f[45]);
+    if (Number.isFinite(px) && px > 0) {
+      s._prevPrice = s.price;
+      s.price = Number(px.toFixed(3));
+      if (Number.isFinite(prev) && prev > 0) s.prev_close = prev;
+      if (Number.isFinite(chg)) s.chg_pct = Number(chg.toFixed(2));
+      if (Number.isFinite(pe) && pe !== 0) s.pe = Number(pe.toFixed(2));
+      if (Number.isFinite(pb) && pb > 0) {
+        s.pb = Number(pb.toFixed(2));
+      } else if (s.bps && s.bps > 0) {
+        s.pb = Number((s.price / s.bps).toFixed(2));
+      }
+      if (Number.isFinite(mcap) && mcap > 0) {
+        s.total_mcap_yi = Number(mcap.toFixed(1));
+        s.true_float_mcap_yi = Number((s.total_mcap_yi * (1 - (s.lockup_ratio || 0.483))).toFixed(1));
+      }
+      if (s.dps && s.dps > 0) {
+        s.dy_pct = Number(((s.dps / s.price) * 100).toFixed(2));
+      }
+      // Recalculate derived CAS 33, spread, 5% debt buyback live!
+      s.cas33_pct = calcCas33Pct(s.pb);
+      const imp = calcDebtBuybackImpact(s.pb, s.pe, s.dy_pct, 0.05);
+      s.spread_bp = imp.spreadBp;
+      s.delta_bvps_5pct = imp.deltaBvps;
+      s.delta_eps_pre_5pct = imp.deltaEpsPre;
+      s.delta_eps_post_5pct = imp.deltaEpsPost;
+      if (s.buyback?.avg_buy_price > 0) {
+        s.buyback.price_vs_avg_pct = Number((((s.price - s.buyback.avg_buy_price) / s.buyback.avg_buy_price) * 100).toFixed(1));
+      }
+      s.freshness.quote = 'live';
+      updated++;
+    }
+  }
+
+  // Update benchmarks too
+  const updateBench = (key, sym) => {
+    const raw = window[`v_${sym}`];
+    if (!raw) return;
+    const f = raw.split('~');
+    const px = parseFloat(f[3]);
+    const chg = parseFloat(f[32]);
+    if (Number.isFinite(px) && px > 0 && state.data.benchmarks[key]) {
+      state.data.benchmarks[key]._prevPrice = state.data.benchmarks[key].price;
+      state.data.benchmarks[key].price = Number(px.toFixed(2));
+      if (Number.isFinite(chg)) state.data.benchmarks[key].chg_pct = Number(chg.toFixed(2));
+    }
+  };
+  updateBench('csi300', 'sh000300');
+  updateBench('sse', 'sh000001');
+  updateBench('soe_return_etf', 'sh561960');
+
+  // Recompute pool avg_chg_pct & avg_pb from live quotes
+  for (const p of state.data.pools) {
+    const mem = stocks.filter((s) => s.pool_id === p.id);
+    const chgs = mem.map((s) => s.chg_pct).filter((v) => v != null);
+    const pbs = mem.map((s) => s.pb).filter((v) => v != null);
+    p.avg_chg_pct = chgs.length ? Number((chgs.reduce((a, b) => a + b, 0) / chgs.length).toFixed(2)) : p.avg_chg_pct;
+    p.avg_pb = pbs.length ? Number((pbs.reduce((a, b) => a + b, 0) / pbs.length).toFixed(2)) : p.avg_pb;
+  }
+
+  if (updated > 0) {
+    state.liveSyncedAt = getBeijingClock().hm;
+    state.liveSyncedCount = updated;
+  }
+  return updated;
+}
+
+// --- Visit Diff Fingerprint (Purely objective diff since last visit) ---
+function computeVisitDiff(data) {
+  const prevRaw = localStorage.getItem(STORAGE_KEYS.lastSeen);
+  const currentMap = {};
+  for (const s of data.stocks) {
+    currentMap[s.code] = {
+      p: s.pool_id,
+      st: s.buyback?.stage || 0,
+      rl: (s.red_lights || []).map((r) => r.type).sort().join(','),
+    };
+  }
+
+  state.diffCodes = new Set();
+  state.diffSummary = '';
+
+  if (!prevRaw) {
+    // First visit: record baseline quietly, highlight only real cross-pool migrations from doc
+    localStorage.setItem(STORAGE_KEYS.lastSeen, JSON.stringify({ at: data.meta.generated_at_cst, map: currentMap }));
+    return;
+  }
+
+  try {
+    const prev = JSON.parse(prevRaw);
+    const pMap = prev.map || {};
+    let migCount = 0;
+    let stgCount = 0;
+    let rlCount = 0;
+
+    for (const s of data.stocks) {
+      const old = pMap[s.code];
+      const cur = currentMap[s.code];
+      if (!old) continue;
+      if (old.p !== cur.p) {
+        state.diffCodes.add(s.code);
+        migCount++;
+      } else if (cur.st > old.st && cur.st >= 3) {
+        state.diffCodes.add(s.code);
+        stgCount++;
+      } else if (cur.rl && cur.rl !== old.rl) {
+        state.diffCodes.add(s.code);
+        rlCount++;
+      }
+    }
+
+    if (state.diffCodes.size > 0) {
+      const parts = [];
+      if (stgCount) parts.push(`${stgCount}只晋级实买`);
+      if (migCount) parts.push(`${migCount}只跨池迁移`);
+      if (rlCount) parts.push(`${rlCount}只新触红灯`);
+      state.diffSummary = `较上次打开新增：${parts.join(' · ')}`;
+      state.prevSeenBackup = prevRaw;
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+}
+
+function markDiffRead() {
+  if (!state.data) return;
+  const currentMap = {};
+  for (const s of state.data.stocks) {
+    currentMap[s.code] = {
+      p: s.pool_id,
+      st: s.buyback?.stage || 0,
+      rl: (s.red_lights || []).map((r) => r.type).sort().join(','),
+    };
+  }
+  const backup = state.prevSeenBackup || localStorage.getItem(STORAGE_KEYS.lastSeen);
+  localStorage.setItem(STORAGE_KEYS.lastSeen, JSON.stringify({ at: state.data.meta.generated_at_cst, map: currentMap }));
+  state.diffCodes = new Set();
+  state.diffSummary = '';
+  renderAll();
+  showToast('已标记全部新变化为已阅', '撤销', () => {
+    if (backup) {
+      localStorage.setItem(STORAGE_KEYS.lastSeen, backup);
+      computeVisitDiff(state.data);
+      renderAll();
+    }
+  });
+}
+
+// --- Data Loading ---
+async function loadDashboard(isRefresh = false) {
+  updateFreshnessPill('syncing', '正在同步最新快照…');
+  try {
+    const res = await fetch(`./data/dashboard.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.data = data;
+    state.stockMap = new Map(data.stocks.map((s) => [s.code, s]));
+    if (!isRefresh) computeVisitDiff(data);
+    renderAll();
+
+    // Follow up immediately with zero-config direct Tencent live quotes!
+    const liveCount = await syncDirectLiveQuotes();
+    if (liveCount > 0) {
+      renderAll();
+      updateFreshnessPill('live', `直连实时 ${state.liveSyncedAt} · ${getBeijingClock().phase}`);
+      return `已同步 ${liveCount} 只实时行情`;
+    } else {
+      updateFreshnessPill('eod', `盘后快照 ${data.meta.generated_at_cst.slice(5)}`);
+      return `已拉取最新快照 (${data.meta.latest_trade_date})`;
+    }
+  } catch (err) {
+    if (state.data) {
+      updateFreshnessPill('eod', `本地缓存 ${state.data.meta.latest_trade_date}`);
+      throw err;
+    }
+    document.getElementById('triage-content').innerHTML =
+      '<div class="empty-state">数据加载失败，请下拉重试或检查网络连接。</div>';
+    updateFreshnessPill('eod', '离线模式');
+    throw err;
+  }
+}
+
+function updateFreshnessPill(mode, text) {
+  const dot = document.getElementById('freshness-dot');
+  const txt = document.getElementById('freshness-text');
+  if (dot) dot.className = `freshness-dot ${mode}`;
+  if (txt) txt.textContent = text;
+}
+
+// --- Render All Views ---
+function renderAll() {
+  if (!state.data) return;
+  const dot = document.getElementById('triage-dot');
+  if (dot) dot.hidden = state.diffCodes.size === 0;
+
+  renderTriage();
+  renderPools();
+  renderTracker();
+  renderVerifier();
+  if (state.openStockCode) {
+    renderStockSheet(state.openStockCode);
+  }
+}
+
+// --- Shared Mini Components ---
+function renderMiniStageDots(stage, purpose, isStalled) {
+  let html = '<span class="mini-stage-dots" title="六级回购状态">';
+  for (let i = 1; i <= 6; i++) {
+    const on = i <= stage;
+    const tone = isStalled || purpose === 'incentive' ? 'warn' : stage >= 3 ? 'real' : '';
+    html += `<span class="mini-dot ${on ? `on ${tone}` : ''}"></span>`;
+  }
+  html += '</span>';
+  return html;
+}
+
+function renderStockRow(s, extraSub = '') {
+  const changed = state.diffCodes.has(s.code);
+  const pbTxt = s.pb != null ? `PB ${s.pb.toFixed(2)}x` : 'PB --';
+  const spTxt =
+    s.spread_bp != null
+      ? `息差 ${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp`
+      : s.dy_pct != null
+      ? `股息 ${s.dy_pct.toFixed(1)}%`
+      : '';
+  const chg = s.chg_pct;
+  const chgStr = chg != null ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)}%` : '--';
+
+  return `
+    <button class="stock-row pressable ${changed ? 'is-changed' : ''}" type="button" data-open-stock="${esc(s.code)}">
+      <div class="stock-left">
+        <div class="stock-name-line">
+          <span class="traffic-dot ${esc(s.verdict.level)}"></span>
+          <span class="stock-name">${esc(s.name)}</span>
+          <span class="stock-code num">${esc(s.code)}</span>
+          ${changed ? '<span class="badge badge-new">新变化</span>' : ''}
+        </div>
+        <div class="stock-meta-line">
+          <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
+          ${s.platform_tag ? `<span class="badge badge-blue">${esc(s.platform_tag)}</span>` : ''}
+          ${extraSub ? `<span>${esc(extraSub)}</span>` : `<span>${esc(s.industry)}</span>`}
+        </div>
+      </div>
+      <div class="stock-right">
+        <div class="stock-price-line">
+          <span class="stock-price num" data-live-px="${esc(s.code)}">${fmtNum(s.price, 2)}</span>
+          <span class="chg-pill num ${chgClass(chg)}">${chgStr}</span>
+        </div>
+        <div class="stock-metrics-sub num">
+          <span>${pbTxt}</span>
+          ${spTxt ? `<span>· ${spTxt}</span>` : ''}
+          ${s.buyback.stage > 0 ? renderMiniStageDots(s.buyback.stage, s.buyback.purpose, s.buyback.is_stalled) : ''}
+        </div>
+      </div>
+    </button>
+  `;
+}
+
+// =========================================================================
+// TAB 1: 今日分诊 (Macro Thermometers + Exception Cockpit)
+// =========================================================================
+function renderTriage() {
+  const d = state.data;
+  const container = document.getElementById('triage-content');
+  if (!d || !container) return;
+
+  const b = d.benchmarks;
+  const th = d.thermometer;
+  const cr = th.cancel_ratio;
+  const rl = th.relending;
+  const lm = th.long_money;
+
+  const activeCancelPct = cr.sasac_pool_cancel_pct ?? cr.baseline_2026_pct;
+  const cancelTone = activeCancelPct >= 70 ? 'ok' : activeCancelPct >= 42 ? 'accent' : 'warn';
+
+  // Build triage queues from live stocks so pull-to-refresh keeps them current
+  const greenList = d.stocks
+    .filter((s) => s.verdict.level === 'green' && (s.pool_id === 'core_benefit' || s.pool_id === 'redline_unlock'))
+    .slice(0, 8);
+  const migrations = d.triage.migrations || [];
+  const redAlerts = d.triage.red_lights || [];
+  const stalled = d.triage.stalled_plans || [];
+
+  let html = '';
+
+  // Optional "Since last visit" Diff Banner (only shows when non-empty)
+  if (state.diffSummary) {
+    html += `
+      <div class="diff-banner">
+        <span class="diff-text">${esc(state.diffSummary)}</span>
+        <button class="diff-btn pressable" type="button" id="mark-diff-read-btn">标为已阅</button>
+      </div>
+    `;
+  }
+
+  // Monthly First-3-Trading-Days Alert (only shows during monthly disclosure window!)
+  if (d.meta.deep_monthly_mode) {
+    html += `
+      <div class="diff-banner" style="background: var(--ok-bg); border-color: rgba(10,138,75,0.28);">
+        <span class="diff-text">📅 月初前3交易日强扫窗口：系统已强化扫描月度回购实买进展公告</span>
+      </div>
+    `;
+  }
+
+  // 1. Live Benchmark Ribbon
+  html += `
+    <div class="bench-ribbon">
+      <div class="bench-cell">
+        <div class="bench-label">沪深300</div>
+        <div class="bench-val num" id="bench-csi-px">${fmtNum(b.csi300?.price, 2)}</div>
+        <div class="bench-chg num ${b.csi300?.chg_pct >= 0 ? 'txt-up' : 'txt-down'}">${fmtSigned(b.csi300?.chg_pct, 2, '%')}</div>
+      </div>
+      <div class="bench-cell">
+        <div class="bench-label">${esc(b.soe_return_etf?.name || '央企回报ETF')}</div>
+        <div class="bench-val num" id="bench-etf-px">${fmtNum(b.soe_return_etf?.price, 3)}</div>
+        <div class="bench-chg num ${b.soe_return_etf?.chg_pct >= 0 ? 'txt-up' : 'txt-down'}">${fmtSigned(b.soe_return_etf?.chg_pct, 2, '%')}</div>
+      </div>
+      <div class="bench-cell">
+        <div class="bench-label">中债10Y / 贷款线</div>
+        <div class="bench-val num">${fmtNum(b.bonds?.cn10y, 2, '%')}</div>
+        <div class="bench-chg num txt-muted">专贷 ${TERMINAL_LOAN_RATE.toFixed(2)}%</div>
+      </div>
+    </div>
+  `;
+
+  // 2. Dual Macro Thermometer Card
+  html += `
+    <div class="card">
+      <div class="card-head-row">
+        <div>
+          <div class="card-title">制度兑现宏观温度计</div>
+          <div class="card-sub">三箭合一：1.0%长期再贷款 · 国资委考核松绑 · 41万亿险资长钱</div>
+        </div>
+        <span class="badge badge-blue">${esc(d.meta.latest_trade_date)}</span>
+      </div>
+
+      <div class="thermo-grid">
+        <div class="thermo-item">
+          <div class="thermo-top">
+            <span class="thermo-name">央企预案「全注销」占比仪</span>
+            <span class="thermo-big num ${activeCancelPct >= 70 ? 'txt-ok' : 'txt-info'}">${fmtNum(activeCancelPct, 1, '%')}</span>
+          </div>
+          <div class="gauge-track">
+            <div class="gauge-fill ${cancelTone}" style="width: ${Math.min(100, activeCancelPct || 0)}%"></div>
+            <div class="gauge-notch" style="left: 42%" title="2026全市场基线 42%"></div>
+            <div class="gauge-notch target" style="left: 70%" title="2027Q1强兑现门槛 70%"></div>
+          </div>
+          <div class="thermo-foot num">
+            <span>2026基线 42% · 实时池 ${cr.sasac_pool_cancel_count}/${cr.sasac_pool_plan_count}份</span>
+            <span class="txt-ok">强兑现门槛 ≥70%</span>
+          </div>
+        </div>
+
+        <div class="thermo-item">
+          <div class="thermo-top">
+            <span class="thermo-name">再贷款签约 → 放款转化率</span>
+            <span class="thermo-big num">${fmtNum(rl.conversion_pct, 1, '%')}</span>
+          </div>
+          <div class="gauge-track">
+            <div class="gauge-fill accent" style="width: ${Math.min(100, rl.conversion_pct || 0)}%"></div>
+          </div>
+          <div class="thermo-foot num">
+            <span>已放款 ${rl.disbursed_yi}亿 / 签约 ${rl.signed_yi}亿 (缺口${rl.gap_yi}亿)</span>
+            <span>${esc(rl.freshness)}</span>
+          </div>
+        </div>
+
+        <div class="macro-pills-row num">
+          <div class="macro-mini">
+            <div class="macro-mini-label">2027险资净增</div>
+            <div class="macro-mini-val">~${lm.insurer_2027_est_yi}亿</div>
+          </div>
+          <div class="macro-mini">
+            <div class="macro-mini-label">诚通国新净买</div>
+            <div class="macro-mini-val">${lm.chengtong_guoxin_yi}亿+</div>
+          </div>
+          <div class="macro-mini">
+            <div class="macro-mini-label">十五五六张网</div>
+            <div class="macro-mini-val">${lm.six_nets_trillion}万亿</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // 3. Actionable Green Triage Queue
+  if (greenList.length > 0) {
+    html += `
+      <div class="section-header">
+        <div class="section-title"><span class="traffic-dot green"></span>高成色主战场 · 破净正息差</div>
+        <span class="section-meta num">${greenList.length} 只重点</span>
+      </div>
+      <div class="stock-list">
+        ${greenList.map((s) => renderStockRow(s, s.buyback.stage >= 3 ? s.buyback.stage_label : s.group)).join('')}
+      </div>
+    `;
+  }
+
+  // 4. Cross-Pool Migrations Queue (only if non-empty)
+  if (migrations.length > 0) {
+    html += `
+      <div class="section-header">
+        <div class="section-title"><span class="traffic-dot blue"></span>跨池迁移异动</div>
+        <span class="section-meta num">${migrations.length} 只跨线</span>
+      </div>
+      <div class="stock-list">
+        ${migrations
+          .slice(0, 6)
+          .map((m) => {
+            const s = state.stockMap.get(m.code);
+            return `
+              <button class="stock-row pressable" type="button" data-open-stock="${esc(m.code)}">
+                <div class="stock-left">
+                  <div class="stock-name-line">
+                    <span class="stock-name">${esc(m.name)}</span>
+                    <span class="stock-code num">${esc(m.code)}</span>
+                    <span class="badge badge-blue">${esc(m.from_name)} → ${esc(m.to_name)}</span>
+                  </div>
+                  <div class="stock-meta-line">${esc(m.reason)}</div>
+                </div>
+                <div class="stock-right num">
+                  <span class="stock-price">${s ? fmtNum(s.pb, 2, 'x') : '--'}</span>
+                  <span class="stock-metrics-sub">PB</span>
+                </div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  // 5. Three Red-Light & Stalled Warnings Queue (only if non-empty)
+  if (redAlerts.length > 0 || stalled.length > 0) {
+    html += `
+      <div class="section-header">
+        <div class="section-title"><span class="traffic-dot red"></span>三大红灯与履约警示</div>
+        <span class="section-meta num">${redAlerts.length + stalled.length} 项提醒</span>
+      </div>
+      <div class="stock-list">
+        ${redAlerts
+          .slice(0, 6)
+          .map(
+            (r) => `
+              <button class="stock-row pressable" type="button" data-open-stock="${esc(r.code)}">
+                <div class="stock-left">
+                  <div class="stock-name-line">
+                    <span class="traffic-dot ${r.type === 'dilution' ? 'red' : 'amber'}"></span>
+                    <span class="stock-name">${esc(r.name)}</span>
+                    <span class="badge ${r.type === 'dilution' ? 'badge-red' : 'badge-amber'}">${esc(r.label)}</span>
+                  </div>
+                  <div class="stock-meta-line">${esc(r.detail)}</div>
+                </div>
+                <div class="stock-right num">
+                  <span class="stock-price">${fmtNum(r.pb, 2, 'x')}</span>
+                  <span class="stock-metrics-sub">PB</span>
+                </div>
+              </button>
+            `
+          )
+          .join('')}
+        ${stalled
+          .slice(0, 3)
+          .map(
+            (st) => `
+              <button class="stock-row pressable" type="button" data-open-stock="${esc(st.code)}">
+                <div class="stock-left">
+                  <div class="stock-name-line">
+                    <span class="traffic-dot amber"></span>
+                    <span class="stock-name">${esc(st.name)}</span>
+                    <span class="badge badge-amber">履约拖延黄牌</span>
+                  </div>
+                  <div class="stock-meta-line">时间已过 ${st.time_elapsed_pct}%，实买进度仅 ${st.progress_pct ?? 0}% (&lt;25%)</div>
+                </div>
+              </button>
+            `
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  // 6. Collapsible 5-Step SOP & 4-Ministry Policy Drawer ("此刻没用的，就不出现")
+  html += `
+    <div>
+      <button class="disclosure-trigger pressable" type="button" id="sop-toggle" aria-expanded="false">
+        <div>
+          <div class="card-title" style="font-size:14.5px;">5步投研风控闭环 (SOP) &amp; 四部委政策口径</div>
+          <div class="card-sub">展开查阅46号令5000万免责边界、1.0%再贷款与止盈轮动纪律</div>
+        </div>
+        <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="m6 9 6 6 6-6"></path></svg>
+      </button>
+      <div class="disclosure-body" id="sop-body" data-open="false">
+        <div class="disclosure-inner">
+          <div class="sop-list">
+            ${d.sop_steps
+              .map(
+                (st) => `
+              <div class="sop-item">
+                <span class="sop-num">${st.step}</span>
+                <div>
+                  <div class="sop-title">${esc(st.title)}</div>
+                  <div class="sop-desc">${esc(st.desc)}</div>
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+            <div style="border-top:0.5px solid var(--border); padding-top:10px; margin-top:4px; display:flex; flex-direction:column; gap:8px;">
+              <div class="micro-label">2026年底四部委制度生效底表</div>
+              ${d.policies
+                .map(
+                  (p) => `
+                <div style="font-size:12px; background:var(--bg-subtle); padding:9px 11px; border-radius:10px;">
+                  <div style="font-weight:650;">${esc(p.dept)} · ${esc(p.title)} <span style="color:var(--text-tertiary); font-weight:500;">(${esc(p.date)})</span></div>
+                  <div style="color:var(--text-secondary); margin-top:2px;">${esc(p.key_params)}</div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  container.innerHTML = html;
+
+  // Tween live benchmark numbers if updated
+  if (b.csi300?._prevPrice != null && b.csi300._prevPrice !== b.csi300.price) {
+    tweenNumber(document.getElementById('bench-csi-px'), b.csi300._prevPrice, b.csi300.price, (v) => v.toFixed(2));
+  }
+  if (b.soe_return_etf?._prevPrice != null && b.soe_return_etf._prevPrice !== b.soe_return_etf.price) {
+    tweenNumber(document.getElementById('bench-etf-px'), b.soe_return_etf._prevPrice, b.soe_return_etf.price, (v) => v.toFixed(3));
+  }
+
+  document.getElementById('mark-diff-read-btn')?.addEventListener('click', markDiffRead);
+  bindDisclosure('sop-toggle', 'sop-body');
+}
+
+// =========================================================================
+// TAB 2: 六池矩阵 (6 Industrial Pools + Six-Nets Slicing + Firewall)
+// =========================================================================
+function renderPools() {
+  const d = state.data;
+  if (!d) return;
+
+  // 1. Six-Nets Cross-Slicing Chips
+  const netWrap = document.getElementById('sixnet-chips');
+  if (netWrap) {
+    netWrap.innerHTML = d.six_nets
+      .map((n) => {
+        const active = state.activeSixNet === n.id;
+        return `
+          <button class="chip-btn pressable ${active ? 'active' : ''}" type="button" data-sixnet="${esc(n.id)}">
+            <span>${esc(n.name)}</span>
+            <span class="chip-count num">${n.count}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  const netCard = document.getElementById('sixnet-catalyst-card');
+  const netInner = document.getElementById('sixnet-catalyst-inner');
+  const netHint = document.getElementById('sixnet-active-hint');
+  if (state.activeSixNet) {
+    const net = d.six_nets.find((n) => n.id === state.activeSixNet);
+    if (net && netCard && netInner) {
+      netInner.innerHTML = `
+        <div class="context-banner" style="background:var(--accent-bg); color:var(--text-primary); margin-top:4px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong>${esc(net.name)} · ${esc(net.scale_label)} (${esc(net.category)})</strong>
+            <span class="num" style="font-size:11.5px;">均PB ${fmtNum(net.avg_pb, 2, 'x')} · 均涨 ${fmtSigned(net.avg_chg_pct, 2, '%')}</span>
+          </div>
+          <div style="font-size:12px; color:var(--text-secondary); margin-top:3px;">${esc(net.highlight)} — ${esc(net.evidence)}</div>
+        </div>
+      `;
+      netCard.setAttribute('data-open', 'true');
+      if (netHint) netHint.textContent = '再点已选标签可取消';
+    }
+  } else {
+    netCard?.setAttribute('data-open', 'false');
+    if (netHint) netHint.textContent = '点选交叉过滤';
+  }
+
+  // 2. Pool Selector Pills (excluding firewall from primary strip)
+  const mainPools = d.pools.filter((p) => p.id !== 'firewall');
+  const pillsWrap = document.getElementById('pool-pills');
+  if (pillsWrap) {
+    pillsWrap.innerHTML = mainPools
+      .map((p) => {
+        const active = !state.searchQuery && !state.activeSixNet && state.activePool === p.id;
+        const chg = p.avg_chg_pct;
+        return `
+          <button class="pool-pill pressable ${active ? 'active' : ''}" type="button" data-pool="${esc(p.id)}">
+            <div class="pool-pill-top">
+              <span class="pool-pill-name">${esc(p.name)}</span>
+              <span class="pool-pill-cnt num">${p.count}</span>
+            </div>
+            <div class="pool-pill-stat num ${chg >= 0 ? 'txt-up' : 'txt-down'}">
+              ${fmtSigned(chg, 2, '%')} <span style="color:var(--text-tertiary); font-weight:500;">PB ${fmtNum(p.avg_pb, 2)}</span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  // 3. Filter Stocks
+  const q = state.searchQuery.trim().toLowerCase();
+  const listEl = document.getElementById('pool-list');
+  const ctxEl = document.getElementById('pool-context-banner');
+  let filtered = [];
+
+  if (q) {
+    // Search across ALL stocks including Firewall so user NEVER accidentally buys an excluded stock!
+    filtered = d.stocks.filter(
+      (s) =>
+        s.code.includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.group.toLowerCase().includes(q) ||
+        s.industry.toLowerCase().includes(q)
+    );
+    ctxEl.innerHTML = `全口径检索 “<strong>${esc(state.searchQuery)}</strong>” 命中 <strong class="num">${filtered.length}</strong> 只（含防火墙隔离核验）`;
+  } else if (state.activeSixNet) {
+    filtered = d.stocks.filter((s) => s.pool_id !== 'firewall' && (s.six_nets || []).includes(state.activeSixNet));
+    const netObj = d.six_nets.find((n) => n.id === state.activeSixNet);
+    ctxEl.innerHTML = `「${esc(netObj?.name)}」国资委实业央企主干 <strong class="num">${filtered.length}</strong> 只（已自动隔离非国资委防火墙标的）`;
+  } else {
+    const poolMeta = d.pools.find((p) => p.id === state.activePool);
+    filtered = d.stocks.filter((s) => s.pool_id === state.activePool);
+    ctxEl.innerHTML = `<strong>${esc(poolMeta?.name)} · ${esc(poolMeta?.short)}</strong>：${esc(poolMeta?.strategy)}`;
+  }
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">当前条件下暂无匹配央企标的</div>';
+  } else {
+    listEl.innerHTML = filtered
+      .map((s) => {
+        const extra =
+          s.pool_id === 'firewall'
+            ? s.firewall_reasons[0]?.slice(0, 22) || '防火墙隔离'
+            : `${s.group} · 负债${fmtNum(s.debt_ratio, 0, '%')}`;
+        return renderStockRow(s, extra);
+      })
+      .join('');
+  }
+
+  // 4. Firewall Collapsed Section
+  const fwStocks = d.stocks.filter((s) => s.pool_id === 'firewall');
+  const fwSub = document.getElementById('firewall-sub');
+  const fwList = document.getElementById('firewall-list');
+  if (fwSub) {
+    fwSub.textContent = `已隔离 ${fwStocks.length} 只对照组（财政部六大行、国铁集团与60bp风控亏损尾部），点此展开核验`;
+  }
+  if (fwList) {
+    fwList.innerHTML = fwStocks
+      .map((s) => renderStockRow(s, s.platform_tag || s.firewall_reasons[0]?.slice(0, 20) || '防火墙排除'))
+      .join('');
+  }
+}
+
+// =========================================================================
+// TAB 3: 六级追踪 (Express-Delivery Style 6-Stage Buyback State Machine)
+// =========================================================================
+function renderTracker() {
+  const d = state.data;
+  if (!d) return;
+
+  const sasac = d.stocks.filter((s) => s.pool_id !== 'firewall');
+  const activePlans = sasac.filter((s) => s.buyback.stage >= 1);
+
+  // Funnel counts
+  const counts = [0, 0, 0, 0, 0, 0];
+  for (const s of activePlans) {
+    const idx = Math.min(6, Math.max(1, s.buyback.stage)) - 1;
+    counts[idx]++;
+  }
+
+  const funnelEl = document.getElementById('tracker-funnel');
+  if (funnelEl) {
+    funnelEl.innerHTML = `
+      <div class="card-head-row" style="margin-bottom:4px;">
+        <div>
+          <div class="card-title">央企回购增持六级状态漏斗</div>
+          <div class="card-sub">1–2级弱信号禁追高 · 3–6级真进场与工商注销闭环</div>
+        </div>
+        <span class="badge badge-green num">${counts[2] + counts[3] + counts[4] + counts[5]} 只真进场</span>
+      </div>
+      <div class="funnel-bars">
+        ${STAGE_SHORT.map(
+          (lbl, i) => `
+          <div class="funnel-col ${i >= 2 ? 'real' : ''}">
+            <div class="funnel-num num">${counts[i]}</div>
+            <div class="funnel-lbl">${lbl}</div>
+          </div>
+        `
+        ).join('')}
+      </div>
+    `;
+  }
+
+  // Filter active plans
+  let list = activePlans;
+  if (state.trackerFilter === 'real') {
+    list = activePlans.filter((s) => s.buyback.stage >= 3);
+  } else if (state.trackerFilter === 'weak') {
+    list = activePlans.filter((s) => s.buyback.stage <= 2);
+  } else if (state.trackerFilter === 'warn') {
+    list = activePlans.filter((s) => s.buyback.is_stalled || s.buyback.dilution_flags.length > 0 || s.buyback.purpose === 'incentive');
+  }
+
+  list = [...list].sort((a, b) => b.buyback.stage - a.buyback.stage || (b.spread_bp ?? -999) - (a.spread_bp ?? -999));
+
+  const listEl = document.getElementById('tracker-list');
+  if (!listEl) return;
+
+  if (list.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">该筛选维度下暂无存续回购/增持计划</div>';
+    return;
+  }
+
+  listEl.innerHTML = list
+    .map((s) => {
+      const bb = s.buyback;
+      const isBadPurpose = bb.purpose === 'incentive' || bb.dilution_flags.length > 0;
+      const stepTone = isBadPurpose || bb.is_stalled ? 'warn' : bb.stage >= 3 ? 'real' : '';
+      const cushion = bb.price_vs_avg_pct;
+      const cushionTxt =
+        cushion != null
+          ? `${cushion > 0 ? '+' : ''}${cushion}% ${Math.abs(cushion) <= 5 ? '(±5%安全垫)' : ''}`
+          : '--';
+
+      return `
+        <button class="tracker-card pressable" type="button" data-open-stock="${esc(s.code)}">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="stock-name">${esc(s.name)}</span>
+                <span class="stock-code num">${esc(s.code)}</span>
+                <span class="badge ${bb.purpose === 'cancel' ? 'badge-green' : isBadPurpose ? 'badge-red' : 'badge-amber'}">${esc(bb.purpose_label)}</span>
+              </div>
+              <div class="card-sub">${esc(bb.stage_label)} ${bb.update_date ? `· 更新 ${esc(bb.update_date)}` : ''}</div>
+            </div>
+            <div style="text-align:right;" class="num">
+              <div style="font-weight:700;">PB ${fmtNum(s.pb, 2, 'x')}</div>
+              <div style="font-size:11.5px; color:var(--text-secondary);">息差 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+            </div>
+          </div>
+
+          <!-- 6-Stage Express Rail -->
+          <div class="stage-rail">
+            ${STAGE_SHORT.map((lbl, idx) => {
+              const num = idx + 1;
+              const done = num <= bb.stage;
+              const current = num === bb.stage;
+              return `
+                <div class="stage-step ${done ? `done ${stepTone}` : ''} ${current ? 'current' : ''}">
+                  <div class="stage-bar"></div>
+                  <div class="stage-step-lbl">${lbl}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          ${bb.is_stalled ? '<div class="badge badge-amber" style="align-self:flex-start;">⚠ 履约拖延：时间已过半但实买不足25%</div>' : ''}
+          ${bb.dilution_flags.length ? `<div class="badge badge-red" style="align-self:flex-start;">🚨 ${esc(bb.dilution_flags[0])}</div>` : ''}
+
+          <div class="tracker-metrics num">
+            <div class="tm-cell">
+              <span class="tm-k">下限 / 实买</span>
+              <span class="tm-v">${bb.min_amount_yi != null ? `${bb.min_amount_yi}亿` : '--'} / ${bb.actual_amount_yi != null ? `${bb.actual_amount_yi}亿` : '--'}</span>
+            </div>
+            <div class="tm-cell">
+              <span class="tm-k">流通盘支撑 (≥1.5%)</span>
+              <span class="tm-v ${bb.free_float_support_pct >= 1.5 ? 'txt-ok' : ''}">${bb.free_float_support_pct != null ? `${bb.free_float_support_pct}%` : '--'}</span>
+            </div>
+            <div class="tm-cell">
+              <span class="tm-k">现价 vs 实买均价</span>
+              <span class="tm-v ${cushion != null && cushion <= 5 ? 'txt-ok' : ''}">${cushionTxt}</span>
+            </div>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
+}
+
+// =========================================================================
+// TAB 4: 3秒排雷 (Auto-Fill + Paste Announcement NLP + Instant Morphing Verdict)
+// =========================================================================
+function renderVerifier() {
+  const resultEl = document.getElementById('verifier-result');
+  if (!resultEl) return;
+
+  const minAmtYi = parseFloat(document.getElementById('v-min-amt')?.value || '0') || 0;
+  const purpose = document.getElementById('v-purpose')?.value || 'cancel';
+  const stage = parseInt(document.getElementById('v-stage')?.value || '3', 10);
+  const dilutionPct = parseFloat(document.getElementById('v-dilution')?.value || '0') || 0;
+
+  // Default to 中材国际 (600970) if no stock picked yet so user sees a real calibrated example immediately
+  if (!state.verifierStock && state.stockMap.size > 0) {
+    selectVerifierStock(state.stockMap.get('600970') || state.data.stocks[0], false);
+  }
+
+  const res = runThreeSecondVerdict({
+    stock: state.verifierStock,
+    minAmtYi,
+    purpose,
+    stage,
+    dilutionPct,
+  });
+  const m = res.metrics;
+
+  const supportPct = m.supportPct ?? 0;
+  const supportBar = Math.min(100, (supportPct / 3.0) * 100);
+  const coverX = m.fcfCover;
+  const coverBar = coverX != null ? Math.max(0, Math.min(100, (coverX / 3.0) * 100)) : 0;
+
+  resultEl.innerHTML = `
+    <div class="verdict-hero ${res.level}">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+        <span class="badge ${badgeClass(res.level)}">${state.verifierStock ? `${esc(state.verifierStock.name)} ${esc(state.verifierStock.code)}` : '基准模型'}</span>
+        <span class="num" style="font-size:12px; font-weight:600;">PB ${fmtNum(m.pb, 2, 'x')} · 息差 ${m.impact.spreadBp != null ? `${m.impact.spreadBp >= 0 ? '+' : ''}${m.impact.spreadBp}bp` : '--'}</span>
+      </div>
+      <div class="verdict-title" style="margin-top:6px;">${esc(res.title)}</div>
+      <div class="verdict-desc">${esc(res.summary)}</div>
+    </div>
+
+    <div class="check-rows">
+      <div class="check-row">
+        <div class="check-row-top">
+          <span class="thermo-name">1. 会计净资产增厚 (CAS 33 &amp; 举债注销)</span>
+          <span class="badge ${m.pb < 1 ? 'badge-green' : 'badge-amber'} num">${m.pb < 1 ? '破净正增厚' : 'PB≥1 净摊薄'}</span>
+        </div>
+        <div class="thermo-foot num">
+          <span>集团增持每1元调增资本公积 <strong>${fmtSigned(m.cas33, 1, '%')}</strong></span>
+          <span>ΔBVPS <strong>${fmtSigned(m.impact.deltaBvps, 2, '%')}</strong> / 税前ΔEPS <strong>${fmtSigned(m.impact.deltaEpsPre, 2, '%')}</strong></span>
+        </div>
+      </div>
+
+      <div class="check-row">
+        <div class="check-row-top">
+          <span class="thermo-name">2. 真实自由流通盘支撑度 (门槛 ≥1.5%)</span>
+          <span class="badge ${supportPct >= 1.5 ? 'badge-green' : 'badge-amber'} num">${fmtNum(supportPct, 2, '%')}</span>
+        </div>
+        <div class="gauge-track">
+          <div class="gauge-fill ${supportPct >= 1.5 ? 'ok' : 'warn'}" style="width:${supportBar}%"></div>
+          <div class="gauge-notch target" style="left:50%" title="1.5%有效支撑线"></div>
+        </div>
+        <div class="thermo-foot num">
+          <span>总市值 ${fmtNum(m.mcap, 0, '亿')} · 锁仓 ${(m.lockup * 100).toFixed(1)}% · 真实流通 ${fmtNum(m.mcap * (1 - m.lockup), 0, '亿')}</span>
+          <span>强支撑 ≥3.0%</span>
+        </div>
+      </div>
+
+      <div class="check-row">
+        <div class="check-row-top">
+          <span class="thermo-name">3. 净股本变动审计 (必须 &lt;0%)</span>
+          <span class="badge ${m.netShareChange < 0 ? 'badge-green' : 'badge-red'} num">${fmtSigned(m.netShareChange, 2, '%')}</span>
+        </div>
+        <div class="thermo-foot">
+          <span>${m.netShareChange < 0 ? '真实缩股：增厚每股盈利与股息含金量' : '触发净稀释红灯：激励或定增/转债反噬缩股'}</span>
+        </div>
+      </div>
+
+      <div class="check-row">
+        <div class="check-row-top">
+          <span class="thermo-name">4. 跨周期3年余量FCF还本覆盖 (安全 ≥1.0x)</span>
+          <span class="badge ${coverX != null && coverX >= 1.0 ? 'badge-green' : 'badge-red'} num">${coverX != null ? `${coverX}x` : '--'}</span>
+        </div>
+        <div class="gauge-track">
+          <div class="gauge-fill ${coverX != null && coverX >= 1.0 ? 'ok' : 'danger'}" style="width:${coverBar}%"></div>
+          <div class="gauge-notch target" style="left:33.3%" title="1.0x还本安全线"></div>
+        </div>
+        <div class="thermo-foot">
+          <span>防“借新债发股息”：按跨周期中枢现金流扣除分红后验算3年还本能力</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function selectVerifierStock(stock, rerender = true) {
+  state.verifierStock = stock;
+  const bar = document.getElementById('verifier-selected-bar');
+  const inp = document.getElementById('verifier-stock-input');
+  if (inp && stock) inp.value = `${stock.name} (${stock.code})`;
+  if (bar && stock) {
+    bar.hidden = false;
+    bar.innerHTML = `
+      <span>已带入 <strong>${esc(stock.name)}</strong> · PB ${fmtNum(stock.pb, 2, 'x')} · 市值 ${fmtNum(stock.total_mcap_yi, 0, '亿')} · 锁仓 ${(stock.lockup_ratio * 100).toFixed(1)}%</span>
+      <span class="badge ${badgeClass(stock.verdict.level)}">${esc(stock.verdict.label)}</span>
+    `;
+  }
+  if (rerender) renderVerifier();
+}
+
+// =========================================================================
+// DRAGGABLE STOCK DETAIL SHEET (+ Collapsible Stress-Test Sliders)
+// =========================================================================
+function openStockDetail(code) {
+  const s = state.stockMap.get(code);
+  if (!s) return;
+  state.openStockCode = code;
+  renderStockSheet(code);
+  stockSheetCtrl.open();
+}
+
+function renderStockSheet(code) {
+  const s = state.stockMap.get(code);
+  const body = document.getElementById('stock-sheet-body');
+  if (!s || !body) return;
+
+  const bb = s.buyback;
+  const poolObj = state.data.pools.find((p) => p.id === s.pool_id);
+  const freshLabel =
+    s.freshness.quote === 'live'
+      ? `直连实时 ${state.liveSyncedAt}`
+      : `盘后快照 ${s.trade_date || state.data.meta.latest_trade_date}`;
+
+  body.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+      <div>
+        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+          <h2 id="sheet-stock-title" style="margin:0; font-size:21px; font-weight:750; letter-spacing:-0.02em;">${esc(s.name)}</h2>
+          <span class="stock-code num" style="font-size:13px;">${esc(s.code)}</span>
+          <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
+        </div>
+        <div class="card-sub" style="margin-top:3px;">${esc(s.group)} · ${esc(s.industry)} · ${esc(poolObj?.name || '')}</div>
+      </div>
+      <div style="text-align:right;" class="num">
+        <div style="font-size:22px; font-weight:750; letter-spacing:-0.02em;">${fmtNum(s.price, 2)}</div>
+        <div class="chg-pill ${chgClass(s.chg_pct)}" style="display:inline-block;">${fmtSigned(s.chg_pct, 2, '%')}</div>
+      </div>
+    </div>
+
+    <div style="display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--text-tertiary);">
+      <span>${esc(freshLabel)} · 财报口径 ${esc(s.report_label)}</span>
+      <span>系统评分 <strong class="num" style="color:var(--text-primary);">${s.score}/100</strong></span>
+    </div>
+
+    <!-- Firewall or Red Light Callouts (only appear when triggered!) -->
+    ${
+      s.firewall_reasons.length
+        ? `<div class="verdict-hero red">
+            <div style="font-weight:700; font-size:14px;">🚫 管辖/风控防火墙硬隔离</div>
+            <div class="verdict-desc">${esc(s.firewall_reasons.join('；'))}</div>
+          </div>`
+        : ''
+    }
+    ${
+      s.red_lights.length
+        ? `<div class="verdict-hero amber">
+            <div style="font-weight:700; font-size:14px;">⚠ 风险预警雷达 (${s.red_lights.length})</div>
+            ${s.red_lights.map((rl) => `<div class="verdict-desc">• <strong>${esc(rl.label)}</strong>：${esc(rl.detail)}</div>`).join('')}
+          </div>`
+        : ''
+    }
+
+    <!-- 6-Stage Express Rail inside Sheet -->
+    <div class="card" style="padding:13px 14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span class="card-title" style="font-size:13.5px;">回购增持六级进度</span>
+        <span class="badge ${bb.stage >= 3 ? 'badge-green' : 'badge-gray'}">${esc(bb.stage_label)}</span>
+      </div>
+      <div class="stage-rail">
+        ${STAGE_SHORT.map((lbl, idx) => {
+          const num = idx + 1;
+          const done = num <= bb.stage;
+          const cur = num === bb.stage;
+          const tone = bb.is_stalled || bb.purpose === 'incentive' ? 'warn' : bb.stage >= 3 ? 'real' : '';
+          return `<div class="stage-step ${done ? `done ${tone}` : ''} ${cur ? 'current' : ''}"><div class="stage-bar"></div><div class="stage-step-lbl">${lbl}</div></div>`;
+        }).join('')}
+      </div>
+      ${
+        bb.stage > 0
+          ? `<div class="thermo-foot num" style="margin-top:8px;">
+              <span>用途：${esc(bb.purpose_label)} · 支撑度 ${bb.free_float_support_pct != null ? `${bb.free_float_support_pct}%` : '--'}</span>
+              <span>实买均价 ${bb.avg_buy_price != null ? `${bb.avg_buy_price}元` : '--'}</span>
+            </div>`
+          : `<div class="card-sub" style="margin-top:7px;">当前暂无存续期回购/增持预案；系统将在盘后公告高峰自动监听晋级。</div>`
+      }
+    </div>
+
+    <!-- Core 2x3 Quantitative Metrics Grid -->
+    <div class="metric-grid-2 num">
+      <div class="metric-box">
+        <div class="metric-k">市净率 PB · CAS 33增厚</div>
+        <div class="metric-v ${s.pb != null && s.pb < 1 ? 'txt-ok' : ''}">${fmtNum(s.pb, 2, 'x')}</div>
+        <div class="metric-s">集团增持调增 ${fmtSigned(s.cas33_pct, 1, '%')}</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-k">股息率 · 税前正息差</div>
+        <div class="metric-v ${s.spread_bp != null && s.spread_bp >= 200 ? 'txt-ok' : ''}">${fmtNum(s.dy_pct, 2, '%')}</div>
+        <div class="metric-s">较1.60%专贷 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-k">5%举债注销 ΔBVPS / ΔEPS</div>
+        <div class="metric-v">${fmtSigned(s.delta_bvps_5pct, 2, '%')}</div>
+        <div class="metric-s">税前EPS ${fmtSigned(s.delta_eps_pre_5pct, 2, '%')} · 税盾 ${fmtSigned(s.delta_eps_post_5pct, 2, '%')}</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-k">资产负债率 (警戒 ${s.debt_line}%)</div>
+        <div class="metric-v ${s.debt_ratio >= s.debt_line ? 'txt-warn' : ''}">${fmtNum(s.debt_ratio, 1, '%')}</div>
+        <div class="metric-s">${s.debt_ratio >= 64 && s.debt_ratio <= 74 ? '卡位红线·考核剔除受益' : s.debt_ratio > 75 ? '高杠杆·看收现比' : '稳健区间'}</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-k">真实自由流通盘 (锁仓 ${(s.lockup_ratio * 100).toFixed(0)}%)</div>
+        <div class="metric-v">${fmtNum(s.true_float_mcap_yi, 0, '亿')}</div>
+        <div class="metric-s">1.5%支撑需买 ${s.true_float_mcap_yi ? (s.true_float_mcap_yi * 0.015).toFixed(2) : '--'}亿</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-k">区间超额 (较沪深300)</div>
+        <div class="metric-v ${s.excess_0717_pp > 30 ? 'txt-warn' : ''}">${fmtSigned(s.excess_0717_pp ?? s.excess_6m_pp, 1, 'pp')}</div>
+        <div class="metric-s">3年FCF还本 ${s.fcf_cover_x != null ? `${s.fcf_cover_x}x` : '--'} (≥1.0x)</div>
+      </div>
+    </div>
+
+    ${s.note ? `<div class="context-banner"><strong>投研底表备注：</strong>${esc(s.note)}</div>` : ''}
+
+    <!-- Collapsible Interactive Stress-Test Drawer (hidden until tapped!) -->
+    <div>
+      <button class="disclosure-trigger pressable" type="button" id="stress-toggle" aria-expanded="false">
+        <div>
+          <div class="card-title" style="font-size:14px;">滑块推演与周期现金流压测</div>
+          <div class="card-sub">拖动 PB、举债注销比例与周期FCF景气乘数，实时看红灯切换</div>
+        </div>
+        <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="m6 9 6 6 6-6"></path></svg>
+      </button>
+      <div class="disclosure-body" id="stress-body" data-open="false">
+        <div class="disclosure-inner">
+          <div class="sop-list">
+            <div class="slider-group">
+              <div class="slider-row">
+                <div class="slider-head"><span>情景市净率 PB</span><strong class="num" id="st-pb-val">${fmtNum(s.pb || 0.85, 2, 'x')}</strong></div>
+                <input class="ios-slider" id="st-pb" type="range" min="0.25" max="${Math.max(2.5, (s.pb || 1) * 1.4).toFixed(2)}" step="0.02" value="${(s.pb || 0.85).toFixed(2)}" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>举债回购注销比例 f</span><strong class="num" id="st-frac-val">5.0%</strong></div>
+                <input class="ios-slider" id="st-frac" type="range" min="1" max="10" step="0.5" value="5" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>周期景气 / 运价 FCF 乘数</span><strong class="num" id="st-cyc-val">1.00x (中枢)</strong></div>
+                <input class="ios-slider" id="st-cyc" type="range" min="0.30" max="1.60" step="0.05" value="1.00" />
+              </div>
+            </div>
+            <div id="stress-output" class="metric-grid-2 num" style="margin-top:8px;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recent Exchange Notices -->
+    ${
+      bb.recent_notices?.length
+        ? `<div class="card" style="padding:13px 14px;">
+            <div class="card-title" style="font-size:13.5px; margin-bottom:8px;">近期交易所相关公告</div>
+            <div class="notice-list">
+              ${bb.recent_notices
+                .map(
+                  (n) => `
+                <a class="notice-link pressable" href="${esc(n.url || '#')}" target="_blank" rel="noopener noreferrer">
+                  <span>${esc(n.title)}</span>
+                  <span class="notice-date num">${esc(n.date)} · 点击查看东方财富公告原文 ↗</span>
+                </a>
+              `
+                )
+                .join('')}
+            </div>
+          </div>`
+        : ''
+    }
+
+    <button class="btn-secondary pressable" type="button" id="send-to-verifier-btn">带入「3秒排雷」验算突发公告</button>
+  `;
+
+  bindDisclosure('stress-toggle', 'stress-body');
+  bindStressSliders(s);
+
+  document.getElementById('send-to-verifier-btn')?.addEventListener('click', () => {
+    selectVerifierStock(s, true);
+    stockSheetCtrl.close();
+    switchTab('verifier');
+  });
+}
+
+function bindStressSliders(s) {
+  const pbIn = document.getElementById('st-pb');
+  const frIn = document.getElementById('st-frac');
+  const cycIn = document.getElementById('st-cyc');
+  const out = document.getElementById('stress-output');
+  if (!pbIn || !frIn || !cycIn || !out) return;
+
+  function updateStress() {
+    const pb = parseFloat(pbIn.value);
+    const frac = parseFloat(frIn.value) / 100;
+    const cyc = parseFloat(cycIn.value);
+
+    document.getElementById('st-pb-val').textContent = `${pb.toFixed(2)}x`;
+    document.getElementById('st-frac-val').textContent = `${(frac * 100).toFixed(1)}%`;
+    document.getElementById('st-cyc-val').textContent = `${cyc.toFixed(2)}x ${cyc < 0.7 ? '(低谷压测)' : cyc > 1.25 ? '(景气高位)' : '(中枢)'}`;
+
+    const cas33 = calcCas33Pct(pb);
+    const peScaled = s.pe && s.pb ? (s.pe / s.pb) * pb : 9.5;
+    const imp = calcDebtBuybackImpact(pb, peScaled, s.dy_pct ?? 3.8, frac);
+    const baseFcf = s.is_cyclical ? (s.cyc_fcf_mid_yi ?? s.fcf_yi ?? 20) : (s.fcf_yi ?? 20);
+    const stressedFcf = baseFcf * cyc;
+    const loanYi = (s.total_mcap_yi || 300) * frac;
+    const cover = calcFcfCoverX(stressedFcf, s.annual_div_yi || 0, loanYi);
+
+    out.innerHTML = `
+      <div class="metric-box" style="background:var(--bg-subtle);">
+        <div class="metric-k">CAS 33 资本公积</div>
+        <div class="metric-v ${cas33 >= 0 ? 'txt-ok' : 'txt-danger'}">${fmtSigned(cas33, 1, '%')}</div>
+        <div class="metric-s">ΔBVPS ${fmtSigned(imp.deltaBvps, 2, '%')}</div>
+      </div>
+      <div class="metric-box" style="background:var(--bg-subtle);">
+        <div class="metric-k">3年余量FCF还本</div>
+        <div class="metric-v ${cover != null && cover >= 1 ? 'txt-ok' : 'txt-danger'}">${cover != null ? `${cover}x` : '--'}</div>
+        <div class="metric-s">${cover != null && cover >= 1 ? '还本安全 (≥1.0x)' : '触发还本红灯 (<1.0x)'}</div>
+      </div>
+    `;
+  }
+
+  pbIn.addEventListener('input', updateStress);
+  frIn.addEventListener('input', updateStress);
+  cycIn.addEventListener('input', updateStress);
+  updateStress();
+}
+
+// =========================================================================
+// SETTINGS & LIVE SYNC SHEET (Freshness + iOS Install Tip + Optional Actions Dispatch)
+// =========================================================================
+function renderSettingsSheet() {
+  const body = document.getElementById('settings-sheet-body');
+  if (!body || !state.data) return;
+
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const hasToken = Boolean(localStorage.getItem(STORAGE_KEYS.ghToken));
+  const d = state.data;
+  state.tokenClearArmed = false;
+
+  body.innerHTML = `
+    <h2 style="margin:0; font-size:19px; font-weight:750;">数据鲜度与随时更新</h2>
+
+    <div class="card" style="padding:13px 14px; display:flex; flex-direction:column; gap:8px;">
+      <div style="display:flex; justify-content:space-between; font-size:13px;">
+        <span class="txt-muted">实时行情通道 (免配置)</span>
+        <span class="badge ${state.liveSyncedAt ? 'badge-green' : 'badge-gray'} num">${state.liveSyncedAt ? `直连 ${state.liveSyncedAt}` : '待下拉同步'}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:13px;">
+        <span class="txt-muted">Actions 盘后与公告快照</span>
+        <span class="num" style="font-weight:600;">${esc(d.meta.generated_at_cst)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:13px;">
+        <span class="txt-muted">定时更新计划 (北京时间)</span>
+        <span class="num" style="font-weight:600;">交易日 15:35 / 19:45 / 22:15</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:13px;">
+        <span class="txt-muted">中债10Y / 30Y 基准</span>
+        <span class="num" style="font-weight:600;">${fmtNum(d.benchmarks.bonds?.cn10y, 2, '%')} / ${fmtNum(d.benchmarks.bonds?.cn30y, 2, '%')}</span>
+      </div>
+    </div>
+
+    <button class="btn-primary pressable" type="button" id="manual-sync-now-btn">立即直连同步全部实时行情</button>
+
+    ${
+      !isStandalone
+        ? `<div class="context-banner">
+            <strong>📱 固定到 iPhone 桌面：</strong>在 Safari 底部点击「分享 ⬆」→ 选择「添加到主屏幕」，即可获得全屏原生沉浸式图标与离线秒开体验。
+          </div>`
+        : ''
+    }
+
+    <!-- Optional Remote GitHub Actions Trigger -->
+    <div class="card" style="padding:13px 14px; display:flex; flex-direction:column; gap:10px;">
+      <div>
+        <div class="card-title" style="font-size:14px;">可选：远程一键触发 GitHub Actions 全量重抓</div>
+        <div class="card-sub">平时定时自动跑已完全够用；如需盘中/深夜立刻重抓全部财报与最新交易所公告，可在本机保存一次仅含 Actions 权限的 Fine-grained Token（仅存于你手机本地）。</div>
+      </div>
+
+      ${
+        hasToken
+          ? `<button class="btn-secondary pressable" type="button" id="dispatch-actions-btn">🚀 立即触发 GitHub Actions 更新</button>
+             <button class="btn-danger-ghost pressable" type="button" id="clear-token-btn">清除本机保存的 Token</button>`
+          : `<input id="gh-pat-input" class="search-input" style="padding-left:12px;" type="password" placeholder="粘贴 github_pat_... (Actions: Read &amp; Write)" />
+             <button class="btn-secondary pressable" type="button" id="save-token-btn">保存到本机</button>`
+      }
+    </div>
+  `;
+
+  document.getElementById('manual-sync-now-btn')?.addEventListener('click', async () => {
+    settingsSheetCtrl.close();
+    try {
+      const msg = await loadDashboard(true);
+      showToast(msg);
+    } catch {
+      showToast('同步失败，已保留当前数据');
+    }
+  });
+
+  document.getElementById('save-token-btn')?.addEventListener('click', () => {
+    const val = (document.getElementById('gh-pat-input')?.value || '').trim();
+    if (!val) {
+      showToast('请先粘贴 GitHub Token');
+      return;
+    }
+    localStorage.setItem(STORAGE_KEYS.ghToken, val);
+    showToast('Token 已保存在本机');
+    renderSettingsSheet();
+  });
+
+  document.getElementById('dispatch-actions-btn')?.addEventListener('click', async () => {
+    const token = localStorage.getItem(STORAGE_KEYS.ghToken);
+    if (!token) return;
+    const btn = document.getElementById('dispatch-actions-btn');
+    if (btn) btn.textContent = '正在请求 GitHub Actions…';
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${state.data.meta.repo}/actions/workflows/update-and-deploy.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ref: 'main' }),
+        }
+      );
+      if (res.status === 204) {
+        showToast('已触发云端全量抓取，约 1–2 分钟后下拉即可看到最新快照');
+        settingsSheetCtrl.close();
+      } else {
+        showToast(`触发失败 (HTTP ${res.status})，请检查 Token 权限`);
+        if (btn) btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+      }
+    } catch {
+      showToast('网络请求失败，请稍后重试');
+      if (btn) btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+    }
+  });
+
+  // Safe double-tap confirmation to avoid accidental deletion ("会丢东西的难误碰")
+  document.getElementById('clear-token-btn')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    if (!state.tokenClearArmed) {
+      state.tokenClearArmed = true;
+      btn.textContent = '再按一次确认清除本机 Token';
+      setTimeout(() => {
+        if (state.tokenClearArmed) {
+          state.tokenClearArmed = false;
+          btn.textContent = '清除本机保存的 Token';
+        }
+      }, 3500);
+      return;
+    }
+    const oldToken = localStorage.getItem(STORAGE_KEYS.ghToken);
+    localStorage.removeItem(STORAGE_KEYS.ghToken);
+    renderSettingsSheet();
+    showToast('已清除本机 Token', '撤销', () => {
+      if (oldToken) {
+        localStorage.setItem(STORAGE_KEYS.ghToken, oldToken);
+        renderSettingsSheet();
+      }
+    });
+  });
+}
+
+// --- Smooth Disclosure Helper ---
+function bindDisclosure(btnId, bodyId) {
+  const btn = document.getElementById(btnId);
+  const body = document.getElementById(bodyId);
+  if (!btn || !body) return;
+  btn.onclick = () => {
+    const open = body.getAttribute('data-open') === 'true';
+    body.setAttribute('data-open', open ? 'false' : 'true');
+    btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+  };
+}
+
+// --- Tab Navigation ---
+function switchTab(target) {
+  if (state.activeTab === target) {
+    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  state.activeTab = target;
+  document.querySelectorAll('.tab-view').forEach((sec) => {
+    const match = sec.dataset.tab === target;
+    sec.hidden = !match;
+    sec.classList.toggle('active', match);
+  });
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const match = btn.dataset.target === target;
+    btn.classList.toggle('active', match);
+    btn.setAttribute('aria-selected', match ? 'true' : 'false');
+  });
+
+  const titleEl = document.getElementById('nav-title');
+  if (titleEl) {
+    titleEl.textContent = TAB_TITLES[target] || '稳市雷达';
+  }
+  document.getElementById('main-scroll')?.scrollTo({ top: 0 });
+
+  if (target === 'tracker') {
+    requestAnimationFrame(() =>
+      syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'))
+    );
+  }
+}
+
+// --- Event Wiring ---
+function wireEvents() {
+  // Bottom Tabs
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.target));
+  });
+
+  // Top Freshness Pill = 1-tap instant refresh (Desktop + Mobile convenient!)
+  document.getElementById('freshness-pill')?.addEventListener('click', async () => {
+    try {
+      const msg = await loadDashboard(true);
+      showToast(msg, null, null, 2000);
+    } catch {
+      showToast('刷新失败，请检查网络');
+    }
+  });
+
+  // Settings Button
+  document.getElementById('settings-btn')?.addEventListener('click', () => {
+    renderSettingsSheet();
+    settingsSheetCtrl.open();
+  });
+
+  // Global delegation for opening stock detail sheets
+  document.getElementById('main-scroll')?.addEventListener('click', (e) => {
+    const stockBtn = e.target.closest('[data-open-stock]');
+    if (stockBtn) {
+      openStockDetail(stockBtn.dataset.openStock);
+      return;
+    }
+    const poolBtn = e.target.closest('[data-pool]');
+    if (poolBtn) {
+      state.activePool = poolBtn.dataset.pool;
+      state.activeSixNet = null;
+      renderPools();
+      return;
+    }
+    const netBtn = e.target.closest('[data-sixnet]');
+    if (netBtn) {
+      const id = netBtn.dataset.sixnet;
+      // Toggle off when tapped again ("按下去有回应，再按能收回")
+      state.activeSixNet = state.activeSixNet === id ? null : id;
+      renderPools();
+    }
+  });
+
+  // Pool Search
+  const searchIn = document.getElementById('pool-search');
+  const searchClr = document.getElementById('pool-search-clear');
+  searchIn?.addEventListener('input', () => {
+    state.searchQuery = searchIn.value;
+    if (searchClr) searchClr.hidden = !state.searchQuery;
+    renderPools();
+  });
+  searchClr?.addEventListener('click', () => {
+    searchIn.value = '';
+    state.searchQuery = '';
+    searchClr.hidden = true;
+    renderPools();
+  });
+
+  // Firewall Accordion
+  bindDisclosure('firewall-toggle', 'firewall-body');
+
+  // Tracker Segmented Control
+  const seg = document.getElementById('tracker-segment');
+  seg?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.segment-btn');
+    if (!btn) return;
+    seg.querySelectorAll('.segment-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    state.trackerFilter = btn.dataset.filter;
+    syncSegmentThumb(seg, document.getElementById('tracker-thumb'));
+    renderTracker();
+  });
+  window.addEventListener('resize', () => {
+    if (state.activeTab === 'tracker') {
+      syncSegmentThumb(seg, document.getElementById('tracker-thumb'));
+    }
+  });
+
+  // 3-Second Verifier Wiring
+  const vStockIn = document.getElementById('verifier-stock-input');
+  const vSuggest = document.getElementById('verifier-suggest');
+  vStockIn?.addEventListener('input', () => {
+    const q = vStockIn.value.trim().toLowerCase();
+    if (!q || !state.data) {
+      vSuggest.hidden = true;
+      return;
+    }
+    const hits = state.data.stocks
+      .filter((s) => s.code.includes(q) || s.name.toLowerCase().includes(q))
+      .slice(0, 6);
+    if (!hits.length) {
+      vSuggest.hidden = true;
+      return;
+    }
+    vSuggest.hidden = false;
+    vSuggest.innerHTML = hits
+      .map(
+        (s) => `
+      <button class="suggest-item" type="button" data-pick-code="${esc(s.code)}">
+        <span><strong>${esc(s.name)}</strong> <span class="stock-code num">${esc(s.code)}</span></span>
+        <span class="badge ${badgeClass(s.verdict.level)}">PB ${fmtNum(s.pb, 2, 'x')}</span>
+      </button>
+    `
+      )
+      .join('');
+  });
+
+  vSuggest?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pick-code]');
+    if (!btn) return;
+    const stock = state.stockMap.get(btn.dataset.pickCode);
+    if (stock) selectVerifierStock(stock, true);
+    vSuggest.hidden = true;
+  });
+
+  const vPaste = document.getElementById('verifier-paste');
+  const vTags = document.getElementById('verifier-extracted-tags');
+  function handlePasteParse() {
+    const parsed = parseAnnouncementText(vPaste.value);
+    if (!parsed) {
+      if (vTags) vTags.hidden = true;
+      renderVerifier();
+      return;
+    }
+    if (parsed.codeHint && state.stockMap.has(parsed.codeHint)) {
+      selectVerifierStock(state.stockMap.get(parsed.codeHint), false);
+    }
+    if (parsed.minYi != null) document.getElementById('v-min-amt').value = parsed.minYi;
+    document.getElementById('v-purpose').value = parsed.purpose;
+    document.getElementById('v-stage').value = String(parsed.stage);
+    document.getElementById('v-dilution').value = String(parsed.dilutionPct);
+
+    if (vTags && parsed.tags.length) {
+      vTags.hidden = false;
+      vTags.innerHTML = parsed.tags
+        .map((t) => `<span class="badge ${badgeClass(t.tone)}">${esc(t.text)}</span>`)
+        .join('');
+    }
+    renderVerifier();
+  }
+  vPaste?.addEventListener('input', handlePasteParse);
+
+  ['v-min-amt', 'v-purpose', 'v-stage', 'v-dilution'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', renderVerifier);
+    document.getElementById(id)?.addEventListener('change', renderVerifier);
+  });
+
+  document.querySelectorAll('[data-demo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.demo === 'good') {
+        const s = state.stockMap.get('600970') || state.data?.stocks[0];
+        if (s) selectVerifierStock(s, false);
+        vPaste.value =
+          '关于签署股票回购专项借款合同及以集中竞价方式回购股份方案的公告：公司拟以不低于3.5亿元且不超过7亿元的自有资金及专项借款合同资金回购A股股份，所回购股份将全部注销并减少注册资本。';
+      } else {
+        const s = state.stockMap.get('600028') || state.data?.stocks[0];
+        if (s) selectVerifierStock(s, false);
+        vPaste.value =
+          '关于取得金融机构贷款承诺函及拟回购股份用于员工持股计划暨向特定对象发行股票预案的公告：拟回购不低于5000万元且不超过5亿元，回购股份全部用于员工持股计划及股权激励。';
+      }
+      handlePasteParse();
+    });
+  });
+
+  document.getElementById('verifier-clear-btn')?.addEventListener('click', () => {
+    const prevText = vPaste.value;
+    if (!prevText) return;
+    vPaste.value = '';
+    if (vTags) vTags.hidden = true;
+    renderVerifier();
+    showToast('已清空公告原文', '撤销', () => {
+      vPaste.value = prevText;
+      handlePasteParse();
+    });
+  });
+
+  // Backdrop click dismisses whichever sheet is open (interruptible!)
+  document.getElementById('sheet-backdrop')?.addEventListener('click', () => {
+    stockSheetCtrl?.close();
+    settingsSheetCtrl?.close();
+  });
+}
+
+// --- Bootstrap ---
+function init() {
+  initTheme();
+
+  const backdropEl = document.getElementById('sheet-backdrop');
+  const appShellEl = document.getElementById('app-shell');
+
+  stockSheetCtrl = createSheetController({
+    sheetEl: document.getElementById('stock-sheet'),
+    handleEl: document.getElementById('sheet-handle-zone'),
+    backdropEl,
+    appShellEl,
+    onClose: () => {
+      state.openStockCode = null;
+    },
+  });
+
+  settingsSheetCtrl = createSheetController({
+    sheetEl: document.getElementById('settings-sheet'),
+    handleEl: document.getElementById('settings-handle-zone'),
+    backdropEl,
+    appShellEl,
+  });
+
+  bindPullToRefresh({
+    scrollEl: document.getElementById('main-scroll'),
+    indicatorEl: document.getElementById('ptr-indicator'),
+    ringEl: document.getElementById('ptr-ring-fg'),
+    labelEl: document.getElementById('ptr-label'),
+    onRefresh: () => loadDashboard(true),
+  });
+
+  wireEvents();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  loadDashboard(false).catch(() => {});
+}
+
+document.addEventListener('DOMContentLoaded', init);

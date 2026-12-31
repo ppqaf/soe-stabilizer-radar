@@ -1,0 +1,247 @@
+{
+  "schema_version": "1.0.0",
+  "doc_title": "国央企常态化稳市机制系统性监测看板",
+  "policy_anchor_date": "2026-12-29",
+  "rates": {
+    "pboc_relending_rate_pct": 1.00,
+    "pboc_relending_effective": "2026-11-04",
+    "terminal_loan_rate_pct": 1.60,
+    "tax_rate": 0.25,
+    "after_tax_loan_rate_pct": 1.20,
+    "bank_gross_spread_bp": 60,
+    "bank_aaa_max_pd_pct": 0.43,
+    "bank_weak_max_pd_pct": 0.11,
+    "default_cn10y_pct": 1.55,
+    "default_cn30y_pct": 1.92
+  },
+  "thresholds": {
+    "pb_net_asset_line": 1.00,
+    "pb_overheated_line": 1.20,
+    "pe_pretax_breakeven": 62.5,
+    "pe_aftertax_breakeven": 83.3,
+    "positive_spread_target_bp": 200,
+    "free_float_support_min_pct": 1.5,
+    "free_float_support_strong_pct": 3.0,
+    "default_lockup_ratio": 0.483,
+    "excess_6m_overheated_pp": 30.0,
+    "debt_warn_pct": 65.0,
+    "debt_focus_pct": 70.0,
+    "debt_high_infra_pct": 75.0,
+    "fcf_cover_min_x": 1.0,
+    "cancel_ratio_baseline_2026_pct": 42.0,
+    "cancel_ratio_target_2027q1_pct": 70.0,
+    "stall_time_pct": 50.0,
+    "stall_progress_min_pct": 25.0,
+    "buyback_price_cushion_pct": 5.0
+  },
+  "macro_baselines": {
+    "sasac_groups_count": 82,
+    "sasac_domestic_listed_count": 403,
+    "sasac_total_mcap_trillion": 17.47,
+    "relending_sfisf_quota_yi": 8000,
+    "relending_signed_yi": 4400,
+    "relending_disbursed_yi": 2800,
+    "relending_gap_yi": 1600,
+    "relending_new_apply_yi": 2000,
+    "relending_as_of": "2026-11",
+    "market_2026_buyback_plans_count": 1080,
+    "market_2026_buyback_cap_yi": 3280,
+    "market_2026_cancel_cap_yi": 1376,
+    "market_2026_cancel_ratio_pct": 42.0,
+    "insurer_pool_trillion": 41.0,
+    "insurer_2027_net_inflow_est_yi": 7772,
+    "insurer_liability_cost_range": "3.0%–3.5%",
+    "chengtong_guoxin_net_buy_yi": 1000,
+    "chengtong_guoxin_holdings_count": 83,
+    "chengtong_guoxin_holdings_mcap_yi": 1627.07,
+    "six_nets_total_trillion": 26.0,
+    "six_nets_2026_start_trillion": 7.0,
+    "six_nets_soe_annual_trillion": 2.0,
+    "benchmark_20260717_csi300": 4529.10
+  },
+  "policies": [
+    {
+      "dept": "国务院国资委",
+      "title": "央企常态化稳市机制五大部署",
+      "date": "2026-12-29",
+      "key_params": "回购注销确立为长期回报安排；稳市成效纳入考核加分；经济效益与资产负债率负面影响考核剔除；三个区分开来容错免责。",
+      "impact": "直接解锁国资委82家实业央企的考核正向激励与65%/70%负债红线。"
+    },
+    {
+      "dept": "国务院国资委",
+      "title": "第46号令《违规经营投资责任追究实施办法》",
+      "date": "2026-01-01 施行",
+      "key_params": "重大资产损失门槛上调5倍至5000万元以上；第三十六条确立尽职合规免责条款。",
+      "impact": "免责不是免手续：须合规留痕、忠实勤勉、未牟私利且未触发5000万元以上重大损失。"
+    },
+    {
+      "dept": "中国人民银行等三部门",
+      "title": "回购增持再贷款长期化并降息至1.00%",
+      "date": "2026-11-04 生效",
+      "key_params": "利率由1.25%降至1.00%历史最低，转为长期制度；终端贷款利率约1.60%，银行毛利差约60bp，专款专用封闭运行。",
+      "impact": "锁定1.60%正息差套利基准与银行约60bp严苛风控墙（签约4400亿 vs 放款2800亿）。"
+    },
+    {
+      "dept": "中国证监会",
+      "title": "拟修订《上市公司股份回购规则》",
+      "date": "2026-11-02 公布",
+      "key_params": "新增破发护盘触发、取消开收盘集合竞价限制、首推回购专项基金。",
+      "impact": "强化2027年“分红+回购专项基金”双轨股东回报。"
+    },
+    {
+      "dept": "财政部 / 金融监管总局",
+      "title": "险资长周期考核与《资负管理办法》",
+      "date": "2027-01-01 施行",
+      "key_params": "ROE考核改为当年30%+3年50%+5年20%；人身险净投资收益覆盖率≥100%。",
+      "impact": "超41万亿险资池应对3.0%–3.5%负债成本，2027中性净增股基约7772亿元。"
+    }
+  ],
+  "six_nets": [
+    {
+      "id": "water",
+      "name": "水网",
+      "category": "托底保障",
+      "scale_trillion": 6.0,
+      "scale_label": "超6万亿",
+      "highlight": "南水北调引江补汉、黄河古贤枢纽、灌区现代化改造",
+      "evidence": "中国能建水利签约+331%；中国中铁连续两年破千亿"
+    },
+    {
+      "id": "grid",
+      "name": "新型电网",
+      "category": "托底+引擎",
+      "scale_trillion": 5.0,
+      "scale_label": "超5万亿",
+      "highlight": "特高压、配网数智化、新型储能与算电协同（AI用电年增36%）",
+      "evidence": "南方电网2027年底“六网协同”规模复制；中国建筑电网业务超50%"
+    },
+    {
+      "id": "pipe",
+      "name": "地下管网",
+      "category": "托底保障",
+      "scale_trillion": 5.0,
+      "scale_label": "约5万亿",
+      "highlight": "“十五五”改造约77万公里地下管网与智慧感知监测",
+      "evidence": "专项债+化债清欠咬合；中国中冶六张网合同超2300亿中管网体量最大"
+    },
+    {
+      "id": "compute",
+      "name": "算力网",
+      "category": "数智引擎",
+      "scale_trillion": 4.0,
+      "scale_label": "188.2万P",
+      "highlight": "2027重心由建算力转向用算力与Token商业闭环",
+      "evidence": "中国建筑算力新签+105%；运营商强调用算力回报匹配"
+    },
+    {
+      "id": "telecom",
+      "name": "新一代通信网",
+      "category": "数智引擎",
+      "scale_trillion": 3.0,
+      "scale_label": "500万+基站",
+      "highlight": "5G-A商用与6G试验，运营商CapEx收敛转向重资产轻量化",
+      "evidence": "中国联通算力占比18%，自由现金流释放加速"
+    },
+    {
+      "id": "logistics",
+      "name": "物流网",
+      "category": "托底保障",
+      "scale_trillion": 3.0,
+      "scale_label": "181国家枢纽",
+      "highlight": "772亿三峡水运新通道开工、冷链基地互联与降本增效",
+      "evidence": "中国交建物流网新签+30.5%；物流费用降0.1pp释放超千亿空间"
+    }
+  ],
+  "pools": [
+    {
+      "id": "core_benefit",
+      "name": "头号受益",
+      "short": "破净高现流",
+      "order": 1,
+      "tone": "positive",
+      "rule_summary": "国资委实业 + PB<1.0 + 正息差充沛 + 现流扎实 + 尚未透支",
+      "strategy": "绝对主战场：盯紧2027Q1全注销预案与下限占真实自由流通盘≥1.5%，3–4级真进场分批建仓。"
+    },
+    {
+      "id": "redline_unlock",
+      "name": "红线解锁",
+      "short": "负债临界/周期免责",
+      "order": 2,
+      "tone": "accent",
+      "rule_summary": "负债率卡65%/70%警戒带，或PE 5–11x低位回撤周期资源与航运",
+      "strategy": "考核剔除负债率+46号令免责边际释放最大；煤电看盈利拐点，周期股必按跨周期中枢重算FCF。"
+    },
+    {
+      "id": "dual_infra",
+      "name": "双端A·基建",
+      "short": "深破净高杠杆",
+      "order": 3,
+      "tone": "warning",
+      "rule_summary": "PB 0.3x–0.5x极低估值 + 负债率>75% + 受益六张网订单",
+      "strategy": "弹性观察池：避开情绪脉冲，等年报/季报核验化债回款、收现比向100%靠拢与减值见顶。"
+    },
+    {
+      "id": "dual_tech",
+      "name": "双端B·硬科技",
+      "short": "平台重仓链长",
+      "order": 4,
+      "tone": "info",
+      "rule_summary": "高PB硬科技研发链长 + 诚通/国新季报重仓承接",
+      "strategy": "放弃自身举债回购（高PB回购剧烈摊薄BVPS），以诚通/国新加仓成本区为锚，回调看订单兑现。"
+    },
+    {
+      "id": "overheated",
+      "name": "防止追高",
+      "short": "透支/阶梯止盈",
+      "order": 5,
+      "tone": "caution",
+      "rule_summary": "PB突破1.2x且近半年相对沪深300超额>30pp，或高位多轮注销透支",
+      "strategy": "继续回购已净摊薄BVPS，忌借新规追高；已持仓执行阶梯止盈并轮动回PB<0.85x头号受益。"
+    },
+    {
+      "id": "neutral_soe",
+      "name": "中性实业",
+      "short": "第六池·过渡观察",
+      "order": 6,
+      "tone": "neutral",
+      "rule_summary": "国资委实业央企，估值PB 1.0x–1.5x中性带且未失血违约",
+      "strategy": "全口径纳管监测池：自动监听PB跌破1.0x或负债率跨过65%引发的跨池迁移机会。"
+    },
+    {
+      "id": "firewall",
+      "name": "管辖防火墙",
+      "short": "非国资委/60bp风控排除",
+      "order": 7,
+      "tone": "danger",
+      "rule_summary": "财政部金融央企、国铁集团、*ST或亏损微盘尾部",
+      "strategy": "物理隔离禁入主池：金融受核心一级资本约束难注销，国铁不在国资委考核内，亏损微盘遭银行60bp风控严拒。"
+    }
+  ],
+  "sop_steps": [
+    {
+      "step": 1,
+      "title": "季频入池与管辖隔离",
+      "desc": "剥离财政部金融行、国铁集团及ST/亏损尾部，锁定国资委实业头号受益与红线解锁作为一级备选。"
+    },
+    {
+      "step": 2,
+      "title": "等3–4级右侧真进场",
+      "desc": "1–2级口头表态与承诺函严禁追高；待正式借款合同或首次实买落地、全注销且下限占流通盘≥1.5%时介入。"
+    },
+    {
+      "step": 3,
+      "title": "双端观察差异化纪律",
+      "desc": "高杠杆基建看化债收现比向100%靠拢；高PB硬科技不博弈自身回购，锚定诚通/国新回调承接位。"
+    },
+    {
+      "step": 4,
+      "title": "月度实买与周期复核",
+      "desc": "每月第4交易日核查月度进展，剔除拖延零实买；周期股按中枢价压测3年余量FCF还本安全。"
+    },
+    {
+      "step": 5,
+      "title": "5–6级兑现与红灯清仓",
+      "desc": "PB>1.2x且超额>30pp触发防追高阶梯止盈；遇前脚注销后脚定增/折价激励净稀释红灯果断清仓。"
+    }
+  ]
+}

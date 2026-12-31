@@ -1,0 +1,26 @@
+{
+  "name": "央企稳市雷达 · SOE Stabilizer",
+  "short_name": "稳市雷达",
+  "description": "国央企常态化稳市机制系统性监测终端 — 1.0%再贷款正息差、六池矩阵与防火墙、六级回购注销追踪与3秒公告排雷",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d11",
+  "theme_color": "#0b0d11",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

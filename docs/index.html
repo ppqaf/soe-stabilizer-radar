@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>央企稳市雷达 · 国央企常态化稳市机制监测终端</title>
+  <meta name="description" content="基于2026年底国务院国资委央企常态化稳市机制与央行1.0%长期再贷款的iOS桌面系统性监测终端：六池矩阵、管辖防火墙、六级回购注销追踪与3秒公告排雷。" />
+
+  <!-- iOS Standalone PWA Meta -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="稳市雷达" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Main Viewport Wrapper (recesses slightly when iOS Bottom Sheet is open) -->
+  <div id="app-shell" class="app-shell">
+    <!-- Frosted Top Bar -->
+    <header class="top-bar" id="top-bar">
+      <div class="top-bar-inner">
+        <div class="top-title-group">
+          <h1 id="nav-title" class="nav-title">今日分诊</h1>
+          <button id="freshness-pill" class="freshness-pill pressable" type="button" aria-label="刷新实时行情">
+            <span class="freshness-dot" id="freshness-dot"></span>
+            <span id="freshness-text">正在加载数据…</span>
+          </button>
+        </div>
+        <div class="top-actions">
+          <button id="theme-toggle-btn" class="icon-btn pressable" type="button" aria-label="切换浅色/深色外观" title="外观模式">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" id="theme-icon">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+          </button>
+          <button id="settings-btn" class="icon-btn pressable" type="button" aria-label="同步与设置" title="同步与设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Rubber-Band Pull-to-Refresh Indicator -->
+    <div id="ptr-indicator" class="ptr-indicator" aria-hidden="true">
+      <div class="ptr-pill">
+        <svg class="ptr-svg" viewBox="0 0 24 24" width="18" height="18">
+          <circle class="ptr-ring-bg" cx="12" cy="12" r="9" fill="none" stroke-width="2.2"></circle>
+          <circle class="ptr-ring-fg" id="ptr-ring-fg" cx="12" cy="12" r="9" fill="none" stroke-width="2.2" stroke-linecap="round"></circle>
+          <path class="ptr-check" id="ptr-check" d="M7.5 12.5l3 3 6-6.5" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+        <span id="ptr-label" class="ptr-label">下拉直连刷新行情</span>
+      </div>
+    </div>
+
+    <!-- Scrollable Tab Canvas -->
+    <main id="main-scroll" class="main-scroll">
+      <!-- TAB 1: 今日分诊 -->
+      <section id="tab-triage" class="tab-view active" data-tab="triage" aria-label="今日分诊">
+        <div id="triage-content" class="view-stack">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 六池矩阵 -->
+      <section id="tab-pools" class="tab-view" data-tab="pools" aria-label="六池矩阵" hidden>
+        <div class="view-stack">
+          <!-- Search Bar -->
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="17" height="17">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input id="pool-search" class="search-input" type="search" inputmode="search" placeholder="搜索代码 / 名称 / 央企集团（含防火墙隔离核验）" autocomplete="off" />
+            <button id="pool-search-clear" class="search-clear pressable" type="button" hidden aria-label="清除搜索">✕</button>
+          </div>
+
+          <!-- 26万亿「六张网」交叉切片条 -->
+          <div class="slice-section">
+            <div class="slice-head">
+              <span class="micro-label">26万亿「六张网」主干切片</span>
+              <span id="sixnet-active-hint" class="micro-hint">点选交叉过滤</span>
+            </div>
+            <div id="sixnet-chips" class="h-scroll-row" role="tablist" aria-label="六张网切片"></div>
+            <div id="sixnet-catalyst-card" class="disclosure-body" data-open="false">
+              <div class="disclosure-inner" id="sixnet-catalyst-inner"></div>
+            </div>
+          </div>
+
+          <!-- 6-Pool Horizontal Selector -->
+          <div id="pool-pills" class="h-scroll-row pool-pills" role="tablist" aria-label="机制池切换"></div>
+
+          <!-- Active Pool Strategy Context -->
+          <div id="pool-context-banner" class="context-banner"></div>
+
+          <!-- Filtered Stock List -->
+          <div id="pool-list" class="stock-list"></div>
+
+          <!-- Collapsed Firewall Exclusion Section -->
+          <div id="firewall-block" class="firewall-block">
+            <button id="firewall-toggle" class="firewall-toggle pressable" type="button" aria-expanded="false">
+              <div class="firewall-toggle-left">
+                <span class="badge badge-red">防火墙隔离</span>
+                <div>
+                  <div class="firewall-title">非国资委管辖 &amp; 60bp风控排除对照组</div>
+                  <div class="firewall-sub" id="firewall-sub">财政部六大行、国铁集团与亏损尾部默认隔离，防误买踩雷</div>
+                </div>
+              </div>
+              <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+            </button>
+            <div id="firewall-body" class="disclosure-body" data-open="false">
+              <div class="disclosure-inner">
+                <div id="firewall-list" class="stock-list compact-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: 六级追踪 -->
+      <section id="tab-tracker" class="tab-view" data-tab="tracker" aria-label="六级追踪" hidden>
+        <div class="view-stack">
+          <div class="segmented-control" id="tracker-segment" role="tablist">
+            <div class="segment-thumb" id="tracker-thumb"></div>
+            <button class="segment-btn active" type="button" data-filter="all">全部活跃</button>
+            <button class="segment-btn" type="button" data-filter="real">3–6级真进场</button>
+            <button class="segment-btn" type="button" data-filter="weak">1–2级弱信号</button>
+            <button class="segment-btn" type="button" data-filter="warn">拖延/稀释</button>
+          </div>
+
+          <div id="tracker-funnel" class="card funnel-card"></div>
+          <div id="tracker-list" class="tracker-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: 3秒排雷 -->
+      <section id="tab-verifier" class="tab-view" data-tab="verifier" aria-label="3秒排雷" hidden>
+        <div class="view-stack">
+          <!-- Stock Autocomplete Picker -->
+          <div class="card verifier-input-card">
+            <div class="card-head-row">
+              <div>
+                <div class="card-title">选央企带入底表 · 或直接粘贴公告原文</div>
+                <div class="card-sub">自动抽取下限、全注销、借款合同与定增稀释，3秒亮灯裁决</div>
+              </div>
+            </div>
+
+            <div class="search-wrap compact-search">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input id="verifier-stock-input" class="search-input" type="text" placeholder="输入代码或名称自动带入 PB / 锁仓率 / 市值（如 600970）" autocomplete="off" />
+              <div id="verifier-suggest" class="suggest-dropdown" hidden></div>
+            </div>
+
+            <div id="verifier-selected-bar" class="selected-stock-bar" hidden></div>
+
+            <div class="paste-wrap">
+              <textarea id="verifier-paste" class="paste-area" rows="3" placeholder="粘贴巨潮/东财公告段落（例：拟以不低于5亿元且不超过10亿元自有及专项借款合同资金回购股份，全部注销并减少注册资本…）"></textarea>
+              <div class="paste-tools">
+                <div class="demo-chips">
+                  <button class="mini-chip pressable" type="button" data-demo="good">填入真注销示例</button>
+                  <button class="mini-chip pressable" type="button" data-demo="trap">填入忽悠雷区示例</button>
+                </div>
+                <button id="verifier-clear-btn" class="mini-chip ghost pressable" type="button">清空</button>
+              </div>
+            </div>
+
+            <!-- 3 Quick Overrides -->
+            <div class="quick-grid">
+              <div class="quick-field">
+                <label class="field-label" for="v-min-amt">拟买下限(亿元)</label>
+                <input id="v-min-amt" class="num-input" type="number" inputmode="decimal" step="0.1" min="0" value="5.0" />
+              </div>
+              <div class="quick-field">
+                <label class="field-label" for="v-purpose">回购用途</label>
+                <select id="v-purpose" class="select-input">
+                  <option value="cancel">全部注销减资</option>
+                  <option value="incentive">员工激励/持股</option>
+                  <option value="convert_or_stabilize">转债/护盘待定</option>
+                </select>
+              </div>
+              <div class="quick-field">
+                <label class="field-label" for="v-stage">资金落地阶段</label>
+                <select id="v-stage" class="select-input">
+                  <option value="3">3级·正式借款合同</option>
+                  <option value="4">4级·已场内实买</option>
+                  <option value="2">2级·仅贷款承诺函</option>
+                  <option value="1">1级·口头提议</option>
+                  <option value="6">6级·已工商注销</option>
+                </select>
+              </div>
+              <div class="quick-field">
+                <label class="field-label" for="v-dilution">同期定增/转债</label>
+                <select id="v-dilution" class="select-input">
+                  <option value="0">无股本稀释</option>
+                  <option value="3">拟定增/转债(+3%)</option>
+                  <option value="6">大额扩容(+6%)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="verifier-extracted-tags" class="extracted-tags" hidden></div>
+          </div>
+
+          <!-- Instant Morphing Verdict Output -->
+          <div id="verifier-result" class="verifier-result"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Native iOS Frosted 4-Tab Bar -->
+    <nav class="tab-bar" id="tab-bar" aria-label="主导航">
+      <button class="tab-btn active" type="button" data-target="triage" aria-selected="true">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+          </svg>
+          <span id="triage-dot" class="tab-dot" hidden></span>
+        </span>
+        <span class="tab-label">今日分诊</span>
+      </button>
+      <button class="tab-btn" type="button" data-target="pools" aria-selected="false">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+            <rect x="3" y="3" width="7" height="7" rx="1.8"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.8"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.8"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.8"></rect>
+          </svg>
+        </span>
+        <span class="tab-label">六池矩阵</span>
+      </button>
+      <button class="tab-btn" type="button" data-target="tracker" aria-selected="false">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+            <path d="M12 20V10"></path>
+            <path d="M18 20V4"></path>
+            <path d="M6 20v-4"></path>
+          </svg>
+        </span>
+        <span class="tab-label">六级追踪</span>
+      </button>
+      <button class="tab-btn" type="button" data-target="verifier" aria-selected="false">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" width="23" height="23">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </span>
+        <span class="tab-label">3秒排雷</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Draggable iOS Bottom Sheet: Stock Detail & Stress Test -->
+  <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
+  <aside id="stock-sheet" class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-stock-title" hidden>
+    <div class="sheet-handle-zone" id="sheet-handle-zone">
+      <div class="sheet-grabber"></div>
+    </div>
+    <div id="stock-sheet-body" class="sheet-body"></div>
+  </aside>
+
+  <!-- Settings & Live Sync Sheet -->
+  <aside id="settings-sheet" class="bottom-sheet compact-sheet" role="dialog" aria-modal="true" aria-label="同步与设置" hidden>
+    <div class="sheet-handle-zone" id="settings-handle-zone">
+      <div class="sheet-grabber"></div>
+    </div>
+    <div id="settings-sheet-body" class="sheet-body"></div>
+  </aside>
+
+  <!-- Non-blocking Floating Toast with Optional Undo -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toast-msg" class="toast-msg"></span>
+    <button id="toast-action" class="toast-action pressable" type="button" hidden>撤销</button>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
