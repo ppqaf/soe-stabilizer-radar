@@ -137,7 +137,10 @@
 html, body {
   margin: 0;
   padding: 0;
-  height: 100%;
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   background: var(--bg);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -146,6 +149,21 @@ html, body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   overscroll-behavior-y: none;
+}
+
+/* iOS Home Screen Standalone PWA: WebKit shifts content up ~59px under black-translucent
+   without growing height:100% or position:fixed bottom:0. 100vh is the ONLY unit that
+   spans the true physical screen from cold start with 0px bottom chin gap. */
+html.ios-standalone,
+html.ios-standalone body {
+  height: 100vh !important;
+  min-height: 100vh !important;
+}
+@media (display-mode: standalone) {
+  html, body {
+    height: 100vh !important;
+    min-height: 100vh !important;
+  }
 }
 
 .num, .tabular {
@@ -167,16 +185,17 @@ html, body {
   opacity: 0.86;
 }
 
-/* App Shell & iOS Modal Depth Recess (inset:0 eliminates iOS 100dvh bottom gap!) */
+/* App Shell & iOS Modal Depth Recess (relative 100% of true 100vh/100dvh body — immune to fixed-bottom 59px bug!) */
 .app-shell {
-  position: fixed;
-  inset: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   max-width: 560px;
+  height: 100%;
   margin: 0 auto;
   background: var(--bg);
+  overflow: hidden;
   transition: transform var(--dur-sheet) var(--ease-spring),
               border-radius var(--dur-sheet) var(--ease-spring);
 }
@@ -339,6 +358,7 @@ html, body {
 /* Main Scrollable Canvas */
 .main-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -1316,19 +1336,17 @@ html, body {
   gap: 8px;
 }
 
-/* Native iOS Frosted 4-Tab Bar (Flush to physical screen bottom with zero gap) */
+/* Native iOS Frosted 4-Tab Bar (Anchored via position:absolute to #app-shell's true 100vh height — 0px bottom chin gap on iOS PWA!) */
 .tab-bar {
-  position: fixed;
+  position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
-  margin: 0 auto;
   width: 100%;
-  max-width: 560px;
   z-index: 35;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  padding: 7px 6px max(8px, env(safe-area-inset-bottom));
+  padding: 6px 6px max(8px, calc(env(safe-area-inset-bottom, 0px) - 6px));
   background: var(--bg-glass-strong);
   backdrop-filter: saturate(190%) blur(26px);
   -webkit-backdrop-filter: saturate(190%) blur(26px);
@@ -1381,9 +1399,9 @@ html, body {
   font-weight: 600;
 }
 
-/* Draggable iOS Bottom Sheet */
+/* Draggable iOS Bottom Sheet (position:absolute inside 100vh/100dvh body — immune to iOS fixed-bottom 59px chin gap) */
 .sheet-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 50;
   background: rgba(0, 0, 0, 0.42);
@@ -1395,13 +1413,13 @@ html, body {
 .sheet-backdrop.open { opacity: 1; }
 
 .bottom-sheet {
-  position: fixed;
+  position: absolute;
   left: 50%;
   bottom: 0;
   z-index: 60;
   width: 100%;
   max-width: 560px;
-  max-height: 90dvh;
+  max-height: 90%;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -1421,7 +1439,7 @@ html, body {
   transition: none !important;
 }
 .compact-sheet {
-  max-height: 78dvh;
+  max-height: 78%;
 }
 
 .sheet-handle-zone {
@@ -1617,7 +1635,7 @@ input[type="range"].ios-slider::-webkit-slider-thumb {
 
 /* Floating Non-blocking Toast */
 .toast {
-  position: fixed;
+  position: absolute;
   left: 50%;
   bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px);
   transform: translate(-50%, 16px) scale(0.95);

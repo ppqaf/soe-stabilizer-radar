@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soe-radar-v1.2.2';
+const CACHE_NAME = 'soe-radar-v1.3.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -46,21 +46,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for app shell
+  // Network-first for same-origin app shell so iOS Home Screen PWAs pick up UI fixes on first launch
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(event.request).then((cached) => {
-        const net = fetch(event.request)
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || net;
-      })
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return res;
+        })
+        .catch(async () => (await caches.match(event.request)) || new Response('', { status: 503 }))
     );
   }
 });
