@@ -514,6 +514,20 @@ function renderOwnNavTags(s) {
   return `${ownTag}${navTag}`;
 }
 
+function renderScoreBadge(s) {
+  if (!s) return '';
+  const score = s.audit?.score ?? s.audit_score;
+  if (score == null) return '';
+  const level = s.audit?.level ?? s.audit_level ?? (score >= 80 ? 'safe' : score >= 60 ? 'warning' : 'danger');
+  const redCnt = s.audit?.red_count ?? s.audit_red_count ?? 0;
+  const label = redCnt > 0 ? '0分·红灯' : `${score}分`;
+  const tip =
+    redCnt > 0
+      ? `详情页质地评分 0/100（触发${redCnt}项造假红灯一票否决）`
+      : `详情页财务质地体检 ${score}/100`;
+  return `<span class="tag-score is-${esc(level)} num" title="${esc(tip)}">${label}</span>`;
+}
+
 function renderStockRow(s, extraSub = '') {
   const changed = state.diffCodes.has(s.code);
   const pbTxt = s.pb != null ? `PB ${s.pb.toFixed(2)}x` : 'PB --';
@@ -533,10 +547,11 @@ function renderStockRow(s, extraSub = '') {
           <span class="traffic-dot ${esc(s.verdict.level)}"></span>
           <span class="stock-name">${esc(s.name)}</span>
           ${renderOwnNavTags(s)}
-          ${changed ? '<span class="badge badge-new">新变化</span>' : ''}
+          ${renderScoreBadge(s)}
         </div>
         <div class="stock-meta-line">
           <span class="stock-code num">${esc(s.code)}</span>
+          ${changed ? '<span class="badge badge-new">新变化</span>' : ''}
           <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
           ${s.platform_tag ? `<span class="badge badge-blue">${esc(s.platform_tag)}</span>` : ''}
           ${extraSub ? `<span>${esc(extraSub)}</span>` : `<span>${esc(s.industry)}</span>`}
@@ -720,11 +735,14 @@ function renderTriage() {
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="stock-name">${esc(m.name)}</span>
-                    <span class="stock-code num">${esc(m.code)}</span>
                     ${s ? renderOwnNavTags(s) : ''}
-                    <span class="badge badge-blue">${esc(m.from_name)} → ${esc(m.to_name)}</span>
+                    ${s ? renderScoreBadge(s) : ''}
                   </div>
-                  <div class="stock-meta-line">${esc(m.reason)}</div>
+                  <div class="stock-meta-line">
+                    <span class="stock-code num">${esc(m.code)}</span>
+                    <span class="badge badge-blue">${esc(m.from_name)} → ${esc(m.to_name)}</span>
+                    <span>${esc(m.reason)}</span>
+                  </div>
                 </div>
                 <div class="stock-right num">
                   <span class="stock-price">${s ? fmtNum(s.pb, 2, 'x') : '--'}</span>
@@ -758,9 +776,13 @@ function renderTriage() {
                     <span class="traffic-dot ${r.type === 'dilution' ? 'red' : 'amber'}"></span>
                     <span class="stock-name">${esc(r.name)}</span>
                     ${s ? renderOwnNavTags(s) : ''}
-                    <span class="badge ${r.type === 'dilution' ? 'badge-red' : 'badge-amber'}">${esc(r.label)}</span>
+                    ${s ? renderScoreBadge(s) : ''}
                   </div>
-                  <div class="stock-meta-line">${esc(r.detail)}</div>
+                  <div class="stock-meta-line">
+                    <span class="stock-code num">${esc(r.code)}</span>
+                    <span class="badge ${r.type === 'dilution' ? 'badge-red' : 'badge-amber'}">${esc(r.label)}</span>
+                    <span>${esc(r.detail)}</span>
+                  </div>
                 </div>
                 <div class="stock-right num">
                   <span class="stock-price">${fmtNum(r.pb, 2, 'x')}</span>
@@ -773,20 +795,26 @@ function renderTriage() {
           .join('')}
         ${stalled
           .slice(0, 3)
-          .map(
-            (st) => `
+          .map((st) => {
+            const s = state.stockMap.get(st.code);
+            return `
               <button class="stock-row pressable" type="button" data-open-stock="${esc(st.code)}">
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="traffic-dot amber"></span>
                     <span class="stock-name">${esc(st.name)}</span>
-                    <span class="badge badge-amber">履约拖延黄牌</span>
+                    ${s ? renderOwnNavTags(s) : ''}
+                    ${s ? renderScoreBadge(s) : ''}
                   </div>
-                  <div class="stock-meta-line">时间已过 ${st.time_elapsed_pct}%，实买进度仅 ${st.progress_pct ?? 0}% (&lt;25%)</div>
+                  <div class="stock-meta-line">
+                    <span class="stock-code num">${esc(st.code)}</span>
+                    <span class="badge badge-amber">履约拖延黄牌</span>
+                    <span>时间已过 ${st.time_elapsed_pct}%，实买进度仅 ${st.progress_pct ?? 0}% (&lt;25%)</span>
+                  </div>
                 </div>
               </button>
-            `
-          )
+            `;
+          })
           .join('')}
       </div>
     `;
@@ -1145,6 +1173,7 @@ function renderTracker() {
                   <span class="stock-name">${esc(s.name)}</span>
                   <span class="stock-code num">${esc(s.code)}</span>
                   ${renderOwnNavTags(s)}
+                  ${renderScoreBadge(s)}
                   <span class="badge ${bb.purpose === 'cancel' ? 'badge-green' : isBadPurpose ? 'badge-red' : 'badge-amber'}">${esc(bb.purpose_label)}</span>
                 </div>
                 <div class="card-sub">${esc(bb.stage_label)} ${bb.update_date ? `· 更新 ${esc(bb.update_date)}` : ''}</div>
@@ -1303,7 +1332,7 @@ function selectVerifierStock(stock, rerender = true) {
   if (bar && stock) {
     bar.hidden = false;
     bar.innerHTML = `
-      <span>已带入 <strong>${esc(stock.name)}</strong> · PB ${fmtNum(stock.pb, 2, 'x')} · 市值 ${fmtNum(stock.total_mcap_yi, 0, '亿')} · 锁仓 ${(stock.lockup_ratio * 100).toFixed(1)}%</span>
+      <span style="display:inline-flex; align-items:center; flex-wrap:wrap; gap:5px;">已带入 <strong>${esc(stock.name)}</strong> ${renderOwnNavTags(stock)} ${renderScoreBadge(stock)} · PB ${fmtNum(stock.pb, 2, 'x')} · 市值 ${fmtNum(stock.total_mcap_yi, 0, '亿')}</span>
       <span class="badge ${badgeClass(stock.verdict.level)}">${esc(stock.verdict.label)}</span>
     `;
   }
@@ -2316,7 +2345,7 @@ function wireEvents() {
       .map(
         (s) => `
       <button class="suggest-item" type="button" data-pick-code="${esc(s.code)}">
-        <span style="display:inline-flex; align-items:center; gap:5px;"><strong>${esc(s.name)}</strong> <span class="stock-code num">${esc(s.code)}</span> ${renderOwnNavTags(s)}</span>
+        <span style="display:inline-flex; align-items:center; flex-wrap:wrap; gap:5px;"><strong>${esc(s.name)}</strong> <span class="stock-code num">${esc(s.code)}</span> ${renderOwnNavTags(s)} ${renderScoreBadge(s)}</span>
         <span class="badge ${badgeClass(s.verdict.level)}">PB ${fmtNum(s.pb, 2, 'x')}</span>
       </button>
     `
