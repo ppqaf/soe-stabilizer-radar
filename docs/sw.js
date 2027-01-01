@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soe-radar-v1.3.1';
+const CACHE_NAME = 'soe-radar-v1.4.0';
 const APP_SHELL = [
   './',
   './index.html',

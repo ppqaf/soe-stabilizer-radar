@@ -17,7 +17,15 @@ const STORAGE_KEYS = {
   theme: 'soe_radar_theme_v1',
   lastSeen: 'soe_radar_last_seen_v1',
   ghToken: 'soe_radar_gh_pat_v1',
+  favorites: 'soe_radar_favorites_v1',
 };
+
+const FAV_SORT_MODES = [
+  { id: 'added', label: '按收藏' },
+  { id: 'score', label: '按评分↓' },
+  { id: 'pb', label: '按PB↑' },
+  { id: 'ret', label: '按收益↓' },
+];
 
 const TAB_TITLES = {
   triage: '今日分诊',
@@ -28,10 +36,33 @@ const TAB_TITLES = {
 
 const STAGE_SHORT = ['1提议', '2预案', '3签约', '4实买', '5买完', '6注销★'];
 
+function loadFavoritesStore() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.favorites);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveFavoritesStore(map) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(map));
+  } catch {
+    // ignore quota error
+  }
+}
+
 const state = {
   data: null,
   stockMap: new Map(),
   auditShardCache: new Map(),
+  favorites: loadFavoritesStore(),
+  onlyFavorites: false,
+  favSort: 'added',
+  favClearArmed: false,
   activeTab: 'triage',
   activePool: 'core_benefit',
   activeSixNet: null,
@@ -65,6 +96,93 @@ const state = {
 let stockSheetCtrl = null;
 let settingsSheetCtrl = null;
 let toastTimer = null;
+
+function isStarred(code) {
+  return Boolean(code && state.favorites[code]);
+}
+
+function getFavoriteCount() {
+  if (!state.data) return Object.keys(state.favorites).length;
+  let cnt = 0;
+  for (const code of Object.keys(state.favorites)) {
+    if (state.stockMap.has(code)) cnt++;
+  }
+  return cnt;
+}
+
+function computeFavTracking(s, rec) {
+  const basePrice = rec?.basePrice;
+  const retPct =
+    basePrice != null && basePrice > 0 && s.price != null
+      ? Number((((s.price - basePrice) / basePrice) * 100).toFixed(2))
+      : null;
+
+  const alerts = [];
+  const curScore = s.audit?.score ?? s.audit_score;
+  const curRed = s.audit?.red_count ?? s.audit_red_count ?? 0;
+  if (curRed > (rec?.baseRedCount || 0)) {
+    alerts.push({ tone: 'alert', text: '新触红灯' });
+  } else if (curScore != null && rec?.baseScore != null && Math.abs(curScore - rec.baseScore) >= 4) {
+    const diff = curScore - rec.baseScore;
+    alerts.push({ tone: diff > 0 ? 'good' : 'alert', text: `评分${diff > 0 ? '+' : ''}${diff}` });
+  }
+  if ((s.buyback?.stage || 0) > (rec?.baseStage || 0) && s.buyback.stage >= 3) {
+    alerts.push({ tone: 'good', text: `晋级${s.buyback.stage}级` });
+  }
+  if (s.is_below_nav && rec?.basePb != null && rec.basePb >= 1.0) {
+    alerts.push({ tone: 'good', text: '新破净' });
+  } else if (s.pb != null && s.pb >= 1.25 && rec?.basePb != null && rec.basePb < 1.25) {
+    alerts.push({ tone: 'alert', text: '入止盈区' });
+  }
+  return { retPct, alerts };
+}
+
+function toggleFavorite(code) {
+  const s = state.stockMap.get(code);
+  if (!s) return;
+  if (state.favorites[code]) {
+    const backup = { ...state.favorites[code] };
+    delete state.favorites[code];
+    saveFavoritesStore(state.favorites);
+    if (getFavoriteCount() === 0) state.onlyFavorites = false;
+    renderAll();
+    showToast(`已移出收藏夹 · ${s.name}`, '撤销', () => {
+      state.favorites[code] = backup;
+      saveFavoritesStore(state.favorites);
+      renderAll();
+    });
+  } else {
+    const nowCst = new Date(Date.now() + 8 * 3600000);
+    const addedAt = `${String(nowCst.getUTCMonth() + 1).padStart(2, '0')}-${String(nowCst.getUTCDate()).padStart(2, '0')}`;
+    state.favorites[code] = {
+      addedAt,
+      order: Date.now(),
+      basePrice: s.price ?? null,
+      basePb: s.pb ?? null,
+      baseScore: s.audit?.score ?? s.audit_score ?? null,
+      baseStage: s.buyback?.stage ?? 0,
+      baseRedCount: s.audit?.red_count ?? s.audit_red_count ?? 0,
+    };
+    saveFavoritesStore(state.favorites);
+    if (navigator.vibrate) navigator.vibrate(10);
+    renderAll();
+    // Play Apple spring pop animation on newly lit star icons for this stock
+    requestAnimationFrame(() => {
+      document.querySelectorAll(`[data-toggle-star="${CSS.escape(code)}"]`).forEach((btn) => {
+        btn.classList.remove('pop');
+        void btn.offsetWidth;
+        btn.classList.add('pop');
+      });
+    });
+    // Ensure live quote sync for this newly tracked stock immediately if not yet live
+    if (s.freshness?.quote !== 'live') {
+      syncDirectLiveQuotes([code]).then((n) => {
+        if (n > 0) renderAll();
+      });
+    }
+    showToast(`已加入重点跟踪 · ${s.name}${s.price != null ? `（基准 ¥${s.price.toFixed(2)}）` : ''}`, null, null, 2200);
+  }
+}
 
 // --- Helpers ---
 function esc(str) {
@@ -225,9 +343,12 @@ async function syncDirectLiveQuotes(targetCodes = null) {
   if (Array.isArray(targetCodes) && targetCodes.length > 0) {
     chosen = targetCodes.map((c) => state.stockMap.get(c)).filter(Boolean);
   } else {
-    // Prioritize visible pool + green triage + active buybacks + open stock (~180 max for instant mobile speed)
+    // Prioritize ALL starred favorites first + open stock + visible pool + green triage + active buybacks
     const prioSet = new Set();
     if (state.openStockCode) prioSet.add(state.openStockCode);
+    for (const fc of Object.keys(state.favorites)) {
+      if (state.stockMap.has(fc)) prioSet.add(fc);
+    }
     for (const s of stocks) {
       if (s.pool_id === state.activePool || s.verdict.level === 'green' || s.buyback.stage >= 3) {
         prioSet.add(s.code);
@@ -528,7 +649,18 @@ function renderScoreBadge(s) {
   return `<span class="tag-score is-${esc(level)} num" title="${esc(tip)}">${label}</span>`;
 }
 
-function renderStockRow(s, extraSub = '') {
+function renderStarBtn(code, extraClass = '') {
+  const starred = isStarred(code);
+  return `
+    <button class="star-btn ${starred ? 'is-starred' : ''} ${extraClass}" type="button" data-toggle-star="${esc(code)}" aria-label="${starred ? '移出收藏夹' : '加入收藏夹'}" aria-pressed="${starred}">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <polygon points="12 2.4 15.09 8.66 22 9.67 17 14.54 18.18 21.42 12 18.17 5.82 21.42 7 14.54 2 9.67 8.91 8.66 12 2.4"></polygon>
+      </svg>
+    </button>
+  `;
+}
+
+function renderStockRow(s, extraSub = '', favMetaHtml = '') {
   const changed = state.diffCodes.has(s.code);
   const pbTxt = s.pb != null ? `PB ${s.pb.toFixed(2)}x` : 'PB --';
   const spTxt =
@@ -541,7 +673,7 @@ function renderStockRow(s, extraSub = '') {
   const chgStr = chg != null ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)}%` : '--';
 
   return `
-    <button class="stock-row pressable ${changed ? 'is-changed' : ''}" type="button" data-open-stock="${esc(s.code)}">
+    <div class="stock-row pressable ${changed ? 'is-changed' : ''}" role="button" tabindex="0" data-open-stock="${esc(s.code)}">
       <div class="stock-left">
         <div class="stock-name-line">
           <span class="traffic-dot ${esc(s.verdict.level)}"></span>
@@ -552,9 +684,7 @@ function renderStockRow(s, extraSub = '') {
         <div class="stock-meta-line">
           <span class="stock-code num">${esc(s.code)}</span>
           ${changed ? '<span class="badge badge-new">新变化</span>' : ''}
-          <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
-          ${s.platform_tag ? `<span class="badge badge-blue">${esc(s.platform_tag)}</span>` : ''}
-          ${extraSub ? `<span>${esc(extraSub)}</span>` : `<span>${esc(s.industry)}</span>`}
+          ${favMetaHtml || `<span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>${s.platform_tag ? `<span class="badge badge-blue">${esc(s.platform_tag)}</span>` : ''}${extraSub ? `<span>${esc(extraSub)}</span>` : `<span>${esc(s.industry)}</span>`}`}
         </div>
       </div>
       <div class="stock-right">
@@ -568,12 +698,13 @@ function renderStockRow(s, extraSub = '') {
         </div>
         ${s.buyback.stage > 0 ? `<div class="stock-dots-line">${renderMiniStageDots(s.buyback.stage, s.buyback.purpose, s.buyback.is_stalled)}</div>` : ''}
       </div>
-    </button>
+      ${renderStarBtn(s.code)}
+    </div>
   `;
 }
 
 // =========================================================================
-// TAB 1: 今日分诊 (Macro Thermometers + Exception Cockpit)
+// TAB 1: 今日分诊 (Macro Thermometers + Favorites Watchlist + Exception Cockpit)
 // =========================================================================
 function renderTriage() {
   const d = state.data;
@@ -588,6 +719,25 @@ function renderTriage() {
 
   const activeCancelPct = cr.sasac_pool_cancel_pct ?? cr.baseline_2026_pct;
   const cancelTone = activeCancelPct >= 70 ? 'ok' : activeCancelPct >= 42 ? 'accent' : 'warn';
+
+  // Build favorites watchlist (only appears when user has starred >=1 stock!)
+  const favEntries = Object.entries(state.favorites)
+    .map(([code, rec]) => {
+      const s = state.stockMap.get(code);
+      if (!s) return null;
+      return { s, rec, track: computeFavTracking(s, rec) };
+    })
+    .filter(Boolean);
+
+  if (state.favSort === 'score') {
+    favEntries.sort((a, b) => (b.s.audit?.score ?? b.s.audit_score ?? -1) - (a.s.audit?.score ?? a.s.audit_score ?? -1));
+  } else if (state.favSort === 'pb') {
+    favEntries.sort((a, b) => (a.s.pb ?? 999) - (b.s.pb ?? 999));
+  } else if (state.favSort === 'ret') {
+    favEntries.sort((a, b) => (b.track.retPct ?? -999) - (a.track.retPct ?? -999));
+  } else {
+    favEntries.sort((a, b) => (b.rec.order || 0) - (a.rec.order || 0));
+  }
 
   // Build triage queues from live stocks so pull-to-refresh keeps them current
   const greenList = d.stocks
@@ -639,6 +789,52 @@ function renderTriage() {
     </div>
   `;
 
+  // 1.5 Personal Starred Watchlist Cockpit (ONLY renders when user has starred >= 1 stock!)
+  if (favEntries.length > 0) {
+    const scores = favEntries.map((e) => e.s.audit?.score ?? e.s.audit_score).filter((v) => v != null);
+    const avgScore = scores.length ? Math.round(scores.reduce((a, c) => a + c, 0) / scores.length) : null;
+    const navCnt = favEntries.filter((e) => e.s.is_below_nav || (e.s.pb != null && e.s.pb > 0 && e.s.pb < 1)).length;
+    const redCnt = favEntries.filter((e) => (e.s.audit?.red_count ?? e.s.audit_red_count ?? 0) > 0).length;
+    const sortObj = FAV_SORT_MODES.find((m) => m.id === state.favSort) || FAV_SORT_MODES[0];
+
+    html += `
+      <div class="section-header">
+        <div class="section-title"><span style="color:#f59e0b;">★</span>我的重点跟踪</div>
+        <div class="fav-header-right">
+          <button class="fav-sort-btn pressable" type="button" id="btn-cycle-fav-sort" title="切换收藏排序">${esc(sortObj.label)} ⇅</button>
+          <span class="section-meta num">${favEntries.length} 只</span>
+        </div>
+      </div>
+      <div class="stock-list">
+        <div class="fav-summary-strip num">
+          <span>均分 <strong>${avgScore ?? '--'}</strong> · 破净 <strong>${navCnt}</strong> 只${redCnt > 0 ? ` · <strong class="txt-danger">红灯 ${redCnt}</strong>` : ''}</span>
+          <span style="color:var(--text-tertiary);">自收藏基准实时跟踪</span>
+        </div>
+        ${favEntries
+          .map(({ s, rec, track }) => {
+            const retCls = track.retPct == null || track.retPct === 0 ? 'flat' : track.retPct > 0 ? 'up' : 'down';
+            const retTxt =
+              rec.basePrice != null && track.retPct != null
+                ? `基准 ${rec.basePrice.toFixed(2)} → ${track.retPct > 0 ? '+' : ''}${track.retPct.toFixed(2)}%`
+                : rec.addedAt
+                ? `${rec.addedAt} 收藏`
+                : '已收藏';
+            const alertTags = track.alerts
+              .slice(0, 2)
+              .map((al) => `<span class="fav-delta-tag ${al.tone}">${esc(al.text)}</span>`)
+              .join('');
+            const favMetaHtml = `
+              <span class="fav-delta-tag ${retCls} num">${esc(retTxt)}</span>
+              ${alertTags}
+              <span class="badge ${badgeClass(s.verdict.level)}">${esc(s.verdict.label)}</span>
+            `;
+            return renderStockRow(s, '', favMetaHtml);
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   // 2. Dual Macro Thermometer Card (with 1-Tap Full A-Share SOE Coverage Jump Chips)
   html += `
     <div class="card">
@@ -654,6 +850,7 @@ function renderTriage() {
         <button class="coverage-jump-chip is-central pressable" type="button" data-jump-filter="central">央企 ${d.meta.central_count ?? '--'}</button>
         <button class="coverage-jump-chip is-local pressable" type="button" data-jump-filter="local">国企 ${d.meta.local_count ?? '--'}</button>
         <button class="coverage-jump-chip is-nav pressable" type="button" data-jump-filter="nav">破净 ${d.meta.below_nav_count ?? '--'} ↗</button>
+        ${favEntries.length > 0 ? `<button class="coverage-jump-chip is-fav pressable" type="button" data-jump-filter="fav">★ 收藏 ${favEntries.length} ↗</button>` : ''}
       </div>
 
       <div class="thermo-grid">
@@ -731,7 +928,7 @@ function renderTriage() {
           .map((m) => {
             const s = state.stockMap.get(m.code);
             return `
-              <button class="stock-row pressable" type="button" data-open-stock="${esc(m.code)}">
+              <div class="stock-row pressable" role="button" tabindex="0" data-open-stock="${esc(m.code)}">
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="stock-name">${esc(m.name)}</span>
@@ -748,7 +945,8 @@ function renderTriage() {
                   <span class="stock-price">${s ? fmtNum(s.pb, 2, 'x') : '--'}</span>
                   <span class="stock-metrics-sub">PB</span>
                 </div>
-              </button>
+                ${renderStarBtn(m.code)}
+              </div>
             `;
           })
           .join('')}
@@ -770,7 +968,7 @@ function renderTriage() {
             (r) => {
               const s = state.stockMap.get(r.code);
               return `
-              <button class="stock-row pressable" type="button" data-open-stock="${esc(r.code)}">
+              <div class="stock-row pressable" role="button" tabindex="0" data-open-stock="${esc(r.code)}">
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="traffic-dot ${r.type === 'dilution' ? 'red' : 'amber'}"></span>
@@ -788,7 +986,8 @@ function renderTriage() {
                   <span class="stock-price">${fmtNum(r.pb, 2, 'x')}</span>
                   <span class="stock-metrics-sub">PB</span>
                 </div>
-              </button>
+                ${renderStarBtn(r.code)}
+              </div>
             `;
             }
           )
@@ -798,7 +997,7 @@ function renderTriage() {
           .map((st) => {
             const s = state.stockMap.get(st.code);
             return `
-              <button class="stock-row pressable" type="button" data-open-stock="${esc(st.code)}">
+              <div class="stock-row pressable" role="button" tabindex="0" data-open-stock="${esc(st.code)}">
                 <div class="stock-left">
                   <div class="stock-name-line">
                     <span class="traffic-dot amber"></span>
@@ -812,7 +1011,8 @@ function renderTriage() {
                     <span>时间已过 ${st.time_elapsed_pct}%，实买进度仅 ${st.progress_pct ?? 0}% (&lt;25%)</span>
                   </div>
                 </div>
-              </button>
+                ${renderStarBtn(st.code)}
+              </div>
             `;
           })
           .join('')}
@@ -925,16 +1125,21 @@ function renderPools() {
     if (netHint) netHint.textContent = '点选交叉过滤';
   }
 
-  // 0. Update Ownership & Below-NAV Filter Counters (Tab 2)
+  // 0. Update Ownership, Below-NAV & Favorites Filter Counters (Tab 2)
   const cAll = document.getElementById('qf-cnt-all');
   const cCen = document.getElementById('qf-cnt-central');
   const cLoc = document.getElementById('qf-cnt-local');
   const cNav = document.getElementById('qf-cnt-nav');
+  const cFav = document.getElementById('qf-cnt-fav');
+  const favBtn2 = document.getElementById('btn-filter-fav');
   const nonFw = d.stocks.filter((s) => s.pool_id !== 'firewall');
+  const totalFavs = getFavoriteCount();
   if (cAll) cAll.textContent = String(d.stocks.length);
   if (cCen) cCen.textContent = String(d.stocks.filter((s) => s.ownership !== 'local').length);
   if (cLoc) cLoc.textContent = String(d.stocks.filter((s) => s.ownership === 'local').length);
   if (cNav) cNav.textContent = String(d.stocks.filter((s) => s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1)).length);
+  if (cFav) cFav.textContent = String(totalFavs);
+  if (favBtn2) favBtn2.hidden = totalFavs === 0;
 
   document.querySelectorAll('[data-own-filter]').forEach((b) => {
     b.classList.toggle('active', b.dataset.ownFilter === state.ownFilter);
@@ -943,6 +1148,10 @@ function renderPools() {
     btn.classList.toggle('active', state.onlyBelowNav);
     btn.setAttribute('aria-pressed', String(state.onlyBelowNav));
   });
+  document.querySelectorAll('[data-fav-toggle]').forEach((btn) => {
+    btn.classList.toggle('active', state.onlyFavorites);
+    btn.setAttribute('aria-pressed', String(state.onlyFavorites));
+  });
 
   const matchesOwnNav = (s) => {
     if (state.ownFilter === 'central' && s.ownership === 'local') return false;
@@ -950,14 +1159,15 @@ function renderPools() {
     if (state.onlyBelowNav && !(s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1))) return false;
     return true;
   };
+  const matchesAll = (s) => matchesOwnNav(s) && (!state.onlyFavorites || isStarred(s.code));
 
   // Smart auto-switch ("系统能判断的，不留给用户"): if current pool has 0 matches under active filter, switch to first pool with matches
   const mainPools = d.pools.filter((p) => p.id !== 'firewall');
   const poolFilteredMap = new Map();
   for (const p of mainPools) {
-    poolFilteredMap.set(p.id, d.stocks.filter((s) => s.pool_id === p.id && matchesOwnNav(s)));
+    poolFilteredMap.set(p.id, d.stocks.filter((s) => s.pool_id === p.id && matchesAll(s)));
   }
-  if (!state.searchQuery.trim() && !state.activeSixNet) {
+  if (!state.searchQuery.trim() && !state.activeSixNet && !state.onlyFavorites) {
     const curMatches = poolFilteredMap.get(state.activePool) || [];
     if (curMatches.length === 0) {
       const firstNonEmpty = mainPools.find((p) => (poolFilteredMap.get(p.id) || []).length > 0);
@@ -973,7 +1183,7 @@ function renderPools() {
   if (pillsWrap) {
     pillsWrap.innerHTML = mainPools
       .map((p) => {
-        const active = !state.searchQuery && !state.activeSixNet && state.activePool === p.id;
+        const active = !state.searchQuery && !state.activeSixNet && !state.onlyFavorites && state.activePool === p.id;
         const subset = poolFilteredMap.get(p.id) || [];
         const dynCnt = subset.length;
         const chgVals = subset.map((s) => s.chg_pct).filter((v) => v != null && Number.isFinite(v));
@@ -1004,7 +1214,7 @@ function renderPools() {
   if (q) {
     filtered = d.stocks.filter(
       (s) =>
-        matchesOwnNav(s) &&
+        matchesAll(s) &&
         (s.code.includes(q) ||
           s.name.toLowerCase().includes(q) ||
           s.group.toLowerCase().includes(q) ||
@@ -1012,6 +1222,9 @@ function renderPools() {
           (s.ownership_label || '').includes(q))
     );
     ctxEl.innerHTML = `全口径检索 “<strong>${esc(state.searchQuery)}</strong>” 命中 <strong class="num">${filtered.length}</strong> 只（含防火墙隔离核验）`;
+  } else if (state.onlyFavorites) {
+    filtered = d.stocks.filter((s) => matchesAll(s));
+    ctxEl.innerHTML = `<strong>★ 我的收藏夹</strong>（命中 <strong class="num">${filtered.length}</strong> 只）：跨六池与防火墙汇总你星标关注的全部国央企，再次点击 ★ 按钮可返回池视图`;
   } else if (state.activeSixNet) {
     filtered = nonFw.filter((s) => matchesOwnNav(s) && (s.six_nets || []).includes(state.activeSixNet));
     const netObj = d.six_nets.find((n) => n.id === state.activeSixNet);
@@ -1043,7 +1256,7 @@ function renderPools() {
   }
 
   // 4. Firewall Collapsed Section (also respects ownFilter & onlyBelowNav + paginated!)
-  const fwStocks = d.stocks.filter((s) => s.pool_id === 'firewall' && matchesOwnNav(s));
+  const fwStocks = d.stocks.filter((s) => s.pool_id === 'firewall' && matchesAll(s));
   const fwSub = document.getElementById('firewall-sub');
   const fwList = document.getElementById('firewall-list');
   if (fwSub) {
@@ -1076,20 +1289,27 @@ function renderTracker() {
   const sasac = d.stocks.filter((s) => s.pool_id !== 'firewall');
   const allActivePlans = sasac.filter((s) => s.buyback.stage >= 1);
 
-  // Sync Tab 3 Ownership & Below-NAV Filter Counters
+  // Sync Tab 3 Ownership, Below-NAV & Favorites Filter Counters
   const tcAll = document.getElementById('tqf-cnt-all');
   const tcCen = document.getElementById('tqf-cnt-central');
   const tcLoc = document.getElementById('tqf-cnt-local');
   const tcNav = document.getElementById('tqf-cnt-nav');
+  const tcFav = document.getElementById('tqf-cnt-fav');
+  const favBtn3 = document.getElementById('btn-tracker-fav');
+  const totalFavs = getFavoriteCount();
+  const favPlanCnt = allActivePlans.filter((s) => isStarred(s.code)).length;
   if (tcAll) tcAll.textContent = String(allActivePlans.length);
   if (tcCen) tcCen.textContent = String(allActivePlans.filter((s) => s.ownership !== 'local').length);
   if (tcLoc) tcLoc.textContent = String(allActivePlans.filter((s) => s.ownership === 'local').length);
   if (tcNav) tcNav.textContent = String(allActivePlans.filter((s) => s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1)).length);
+  if (tcFav) tcFav.textContent = String(favPlanCnt);
+  if (favBtn3) favBtn3.hidden = totalFavs === 0;
 
   const activePlans = allActivePlans.filter((s) => {
     if (state.ownFilter === 'central' && s.ownership === 'local') return false;
     if (state.ownFilter === 'local' && s.ownership !== 'local') return false;
     if (state.onlyBelowNav && !(s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1))) return false;
+    if (state.onlyFavorites && !isStarred(s.code)) return false;
     return true;
   });
 
@@ -1166,9 +1386,9 @@ function renderTracker() {
             : '--';
 
         return `
-          <button class="tracker-card pressable" type="button" data-open-stock="${esc(s.code)}">
+          <div class="tracker-card pressable" role="button" tabindex="0" data-open-stock="${esc(s.code)}">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-              <div>
+              <div style="min-width:0; flex:1;">
                 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
                   <span class="stock-name">${esc(s.name)}</span>
                   <span class="stock-code num">${esc(s.code)}</span>
@@ -1178,9 +1398,12 @@ function renderTracker() {
                 </div>
                 <div class="card-sub">${esc(bb.stage_label)} ${bb.update_date ? `· 更新 ${esc(bb.update_date)}` : ''}</div>
               </div>
-              <div style="text-align:right;" class="num">
-                <div style="font-weight:700;">PB ${fmtNum(s.pb, 2, 'x')}</div>
-                <div style="font-size:11.5px; color:var(--text-secondary);">息差 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <div style="text-align:right;" class="num">
+                  <div style="font-weight:700;">PB ${fmtNum(s.pb, 2, 'x')}</div>
+                  <div style="font-size:11.5px; color:var(--text-secondary);">息差 ${s.spread_bp != null ? `${s.spread_bp >= 0 ? '+' : ''}${s.spread_bp}bp` : '--'}</div>
+                </div>
+                ${renderStarBtn(s.code)}
               </div>
             </div>
 
@@ -1215,7 +1438,7 @@ function renderTracker() {
                 <span class="tm-v ${cushion != null && cushion <= 5 ? 'txt-ok' : ''}">${cushionTxt}</span>
               </div>
             </div>
-          </button>
+          </div>
         `;
       })
       .join('') +
@@ -1475,10 +1698,17 @@ function renderStockSheet(code) {
           <span>${esc(poolObj?.name || s.industry)}</span>
         </div>
       </div>
-      <button type="button" id="btn-close-stock-sheet" class="icon-btn pressable" aria-label="关闭体检面板">✕</button>
+      <div class="sheet-head-actions">
+        ${renderStarBtn(s.code, 'icon-btn pressable')}
+        <button type="button" id="btn-close-stock-sheet" class="icon-btn pressable" aria-label="关闭体检面板">✕</button>
+      </div>
     </div>
   `;
   document.getElementById('btn-close-stock-sheet')?.addEventListener('click', () => stockSheetCtrl.close());
+  head.querySelector('[data-toggle-star]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleFavorite(s.code);
+  });
 
   if (!a) {
     if (s._auditError) {
@@ -2027,6 +2257,29 @@ function renderSettingsSheet() {
 
     <button class="btn-primary pressable" type="button" id="manual-sync-now-btn">立即直连同步全部实时行情</button>
 
+    <!-- Favorites Backup & Restore ("会丢东西的难误碰") -->
+    <div class="card" style="padding:13px 14px; display:flex; flex-direction:column; gap:10px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div>
+          <div class="card-title" style="font-size:14px;">★ 我的收藏夹数据（已关注 ${getFavoriteCount()} 只）</div>
+          <div class="card-sub">换手机或清理缓存前可一键复制备份，支持粘贴备份或 6 位股票代码快速导入</div>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn-secondary pressable" type="button" id="fav-export-btn" style="flex:1; min-width:120px;">复制收藏备份</button>
+        <button class="btn-secondary pressable" type="button" id="fav-import-toggle-btn" style="flex:1; min-width:120px;">导入 / 恢复</button>
+      </div>
+      <div id="fav-import-box" hidden style="display:flex; flex-direction:column; gap:8px;">
+        <textarea id="fav-import-input" class="paste-area" rows="2" placeholder="粘贴备份 JSON，或直接输入代码如：600028 000786 600050"></textarea>
+        <button class="btn-primary pressable" type="button" id="fav-import-apply-btn">确认导入到收藏夹</button>
+      </div>
+      ${
+        getFavoriteCount() > 0
+          ? `<button class="btn-danger-ghost pressable" type="button" id="clear-favs-btn">清空全部收藏</button>`
+          : ''
+      }
+    </div>
+
     ${
       !isStandalone
         ? `<div class="context-banner">
@@ -2051,6 +2304,116 @@ function renderSettingsSheet() {
       }
     </div>
   `;
+
+  state.favClearArmed = false;
+
+  document.getElementById('fav-export-btn')?.addEventListener('click', async () => {
+    const cnt = getFavoriteCount();
+    if (cnt === 0) {
+      showToast('收藏夹暂无标的，点亮任意股票右侧 ☆ 即可加入');
+      return;
+    }
+    const payload = JSON.stringify(state.favorites);
+    try {
+      await navigator.clipboard.writeText(payload);
+      showToast(`已复制 ${cnt} 只收藏备份（含基准价与时间）`);
+    } catch {
+      const box = document.getElementById('fav-import-box');
+      const inp = document.getElementById('fav-import-input');
+      if (box && inp) {
+        box.hidden = false;
+        inp.value = payload;
+        inp.select();
+      }
+      showToast('已展开备份文本，长按即可全选复制');
+    }
+  });
+
+  document.getElementById('fav-import-toggle-btn')?.addEventListener('click', () => {
+    const box = document.getElementById('fav-import-box');
+    if (box) box.hidden = !box.hidden;
+  });
+
+  document.getElementById('fav-import-apply-btn')?.addEventListener('click', () => {
+    const raw = (document.getElementById('fav-import-input')?.value || '').trim();
+    if (!raw) {
+      showToast('请先粘贴备份或输入 6 位股票代码');
+      return;
+    }
+    const backupAll = { ...state.favorites };
+    let added = 0;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [code, rec] of Object.entries(parsed)) {
+          if (state.stockMap.has(code) && !state.favorites[code]) {
+            state.favorites[code] = rec;
+            added++;
+          }
+        }
+      }
+    } catch {
+      // Fallback: extract 6-digit A-share codes directly
+      const codes = raw.match(/\b\d{6}\b/g) || [];
+      const nowCst = new Date(Date.now() + 8 * 3600000);
+      const addedAt = `${String(nowCst.getUTCMonth() + 1).padStart(2, '0')}-${String(nowCst.getUTCDate()).padStart(2, '0')}`;
+      for (const code of codes) {
+        const s = state.stockMap.get(code);
+        if (s && !state.favorites[code]) {
+          state.favorites[code] = {
+            addedAt,
+            order: Date.now() + added,
+            basePrice: s.price ?? null,
+            basePb: s.pb ?? null,
+            baseScore: s.audit?.score ?? s.audit_score ?? null,
+            baseStage: s.buyback?.stage ?? 0,
+            baseRedCount: s.audit?.red_count ?? s.audit_red_count ?? 0,
+          };
+          added++;
+        }
+      }
+    }
+    if (added === 0) {
+      showToast('未识别到新的有效国央企代码');
+      return;
+    }
+    saveFavoritesStore(state.favorites);
+    renderAll();
+    renderSettingsSheet();
+    showToast(`已成功导入 ${added} 只重点跟踪标的`, '撤销', () => {
+      state.favorites = backupAll;
+      saveFavoritesStore(state.favorites);
+      renderAll();
+      renderSettingsSheet();
+    });
+  });
+
+  document.getElementById('clear-favs-btn')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    if (!state.favClearArmed) {
+      state.favClearArmed = true;
+      btn.textContent = '再按一次确认清空全部收藏';
+      setTimeout(() => {
+        if (state.favClearArmed) {
+          state.favClearArmed = false;
+          btn.textContent = '清空全部收藏';
+        }
+      }, 3500);
+      return;
+    }
+    const backupAll = { ...state.favorites };
+    state.favorites = {};
+    state.onlyFavorites = false;
+    saveFavoritesStore(state.favorites);
+    renderAll();
+    renderSettingsSheet();
+    showToast('已清空收藏夹', '撤销', () => {
+      state.favorites = backupAll;
+      saveFavoritesStore(state.favorites);
+      renderAll();
+      renderSettingsSheet();
+    });
+  });
 
   document.getElementById('manual-sync-now-btn')?.addEventListener('click', async () => {
     settingsSheetCtrl.close();
@@ -2201,8 +2564,21 @@ function wireEvents() {
     settingsSheetCtrl.open();
   });
 
-  // Global delegation for opening stock detail sheets, 1-tap jump chips, pool/net slices, ownership/NAV filters & pagination
-  document.getElementById('main-scroll')?.addEventListener('click', (e) => {
+  // Global delegation for star toggles, opening stock detail sheets, 1-tap jump chips, pool/net slices, ownership/NAV/fav filters & pagination
+  const mainScroll = document.getElementById('main-scroll');
+  mainScroll?.addEventListener('click', (e) => {
+    const starBtn = e.target.closest('[data-toggle-star]');
+    if (starBtn) {
+      e.stopPropagation();
+      toggleFavorite(starBtn.dataset.toggleStar);
+      return;
+    }
+    if (e.target.closest('#btn-cycle-fav-sort')) {
+      const idx = FAV_SORT_MODES.findIndex((m) => m.id === state.favSort);
+      state.favSort = FAV_SORT_MODES[(idx + 1) % FAV_SORT_MODES.length].id;
+      renderTriage();
+      return;
+    }
     const stockBtn = e.target.closest('[data-open-stock]');
     if (stockBtn) {
       openStockDetail(stockBtn.dataset.openStock);
@@ -2220,9 +2596,15 @@ function wireEvents() {
       if (mode === 'nav') {
         state.ownFilter = 'all';
         state.onlyBelowNav = true;
+        state.onlyFavorites = false;
+      } else if (mode === 'fav') {
+        state.ownFilter = 'all';
+        state.onlyBelowNav = false;
+        state.onlyFavorites = true;
       } else {
         state.ownFilter = mode;
         state.onlyBelowNav = false;
+        state.onlyFavorites = false;
       }
       state.poolLimit = 60;
       state.fwLimit = 40;
@@ -2251,6 +2633,15 @@ function wireEvents() {
       renderTracker();
       return;
     }
+    if (e.target.closest('[data-fav-toggle]')) {
+      state.onlyFavorites = !state.onlyFavorites;
+      state.poolLimit = 60;
+      state.fwLimit = 40;
+      state.trackerLimit = 50;
+      renderPools();
+      renderTracker();
+      return;
+    }
     if (e.target.closest('#btn-load-more-pool')) {
       state.poolLimit += 80;
       renderPools();
@@ -2270,8 +2661,10 @@ function wireEvents() {
     if (poolBtn) {
       state.activePool = poolBtn.dataset.pool;
       state.activeSixNet = null;
+      state.onlyFavorites = false;
       state.poolLimit = 60;
       renderPools();
+      renderTracker();
       return;
     }
     const netBtn = e.target.closest('[data-sixnet]');
@@ -2279,8 +2672,18 @@ function wireEvents() {
       const id = netBtn.dataset.sixnet;
       // Toggle off when tapped again ("按下去有回应，再按能收回")
       state.activeSixNet = state.activeSixNet === id ? null : id;
+      state.onlyFavorites = false;
       state.poolLimit = 60;
       renderPools();
+    }
+  });
+  mainScroll?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('button')) return;
+    const stockBtn = e.target.closest('[data-open-stock]');
+    if (stockBtn) {
+      e.preventDefault();
+      openStockDetail(stockBtn.dataset.openStock);
     }
   });
 
