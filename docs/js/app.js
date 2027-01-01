@@ -624,15 +624,21 @@ function renderTriage() {
     </div>
   `;
 
-  // 2. Dual Macro Thermometer Card (with Full A-Share SOE Coverage Pill)
+  // 2. Dual Macro Thermometer Card (with 1-Tap Full A-Share SOE Coverage Jump Chips)
   html += `
     <div class="card">
       <div class="card-head-row">
         <div>
           <div class="card-title">制度兑现宏观温度计</div>
-          <div class="card-sub num">全A股已纳管 ${d.meta.universe_count} 家（央企 ${d.meta.central_count ?? '--'} · 国企 ${d.meta.local_count ?? '--'} · 破净 ${d.meta.below_nav_count ?? '--'}）</div>
+          <div class="card-sub">全A股国央企覆盖 · 点选标签直达六池筛选</div>
         </div>
         <span class="badge badge-blue">${esc(d.meta.latest_trade_date)}</span>
+      </div>
+      <div class="coverage-jump-row num">
+        <button class="coverage-jump-chip pressable" type="button" data-jump-filter="all">全A股 ${d.meta.universe_count}</button>
+        <button class="coverage-jump-chip is-central pressable" type="button" data-jump-filter="central">央企 ${d.meta.central_count ?? '--'}</button>
+        <button class="coverage-jump-chip is-local pressable" type="button" data-jump-filter="local">国企 ${d.meta.local_count ?? '--'}</button>
+        <button class="coverage-jump-chip is-nav pressable" type="button" data-jump-filter="nav">破净 ${d.meta.below_nav_count ?? '--'} ↗</button>
       </div>
 
       <div class="thermo-grid">
@@ -891,7 +897,7 @@ function renderPools() {
     if (netHint) netHint.textContent = '点选交叉过滤';
   }
 
-  // 0. Update Ownership & Below-NAV Filter Counters
+  // 0. Update Ownership & Below-NAV Filter Counters (Tab 2)
   const cAll = document.getElementById('qf-cnt-all');
   const cCen = document.getElementById('qf-cnt-central');
   const cLoc = document.getElementById('qf-cnt-local');
@@ -905,11 +911,10 @@ function renderPools() {
   document.querySelectorAll('[data-own-filter]').forEach((b) => {
     b.classList.toggle('active', b.dataset.ownFilter === state.ownFilter);
   });
-  const navBtn = document.getElementById('btn-filter-below-nav');
-  if (navBtn) {
-    navBtn.classList.toggle('active', state.onlyBelowNav);
-    navBtn.setAttribute('aria-pressed', String(state.onlyBelowNav));
-  }
+  document.querySelectorAll('[data-nav-toggle]').forEach((btn) => {
+    btn.classList.toggle('active', state.onlyBelowNav);
+    btn.setAttribute('aria-pressed', String(state.onlyBelowNav));
+  });
 
   const matchesOwnNav = (s) => {
     if (state.ownFilter === 'central' && s.ownership === 'local') return false;
@@ -918,15 +923,35 @@ function renderPools() {
     return true;
   };
 
-  // 2. Pool Selector Pills (excluding firewall from primary strip; dynamically show filtered counts!)
+  // Smart auto-switch ("系统能判断的，不留给用户"): if current pool has 0 matches under active filter, switch to first pool with matches
   const mainPools = d.pools.filter((p) => p.id !== 'firewall');
+  const poolFilteredMap = new Map();
+  for (const p of mainPools) {
+    poolFilteredMap.set(p.id, d.stocks.filter((s) => s.pool_id === p.id && matchesOwnNav(s)));
+  }
+  if (!state.searchQuery.trim() && !state.activeSixNet) {
+    const curMatches = poolFilteredMap.get(state.activePool) || [];
+    if (curMatches.length === 0) {
+      const firstNonEmpty = mainPools.find((p) => (poolFilteredMap.get(p.id) || []).length > 0);
+      if (firstNonEmpty) {
+        state.activePool = firstNonEmpty.id;
+        showToast(`已自动切至含匹配标的的「${firstNonEmpty.name}」池`, null, null, 2000);
+      }
+    }
+  }
+
+  // 2. Pool Selector Pills (excluding firewall from primary strip; dynamically show filtered counts & averages!)
   const pillsWrap = document.getElementById('pool-pills');
   if (pillsWrap) {
     pillsWrap.innerHTML = mainPools
       .map((p) => {
         const active = !state.searchQuery && !state.activeSixNet && state.activePool === p.id;
-        const chg = p.avg_chg_pct;
-        const dynCnt = d.stocks.filter((s) => s.pool_id === p.id && matchesOwnNav(s)).length;
+        const subset = poolFilteredMap.get(p.id) || [];
+        const dynCnt = subset.length;
+        const chgVals = subset.map((s) => s.chg_pct).filter((v) => v != null && Number.isFinite(v));
+        const pbVals = subset.map((s) => s.pb).filter((v) => v != null && v > 0 && Number.isFinite(v));
+        const chg = chgVals.length ? chgVals.reduce((a, b) => a + b, 0) / chgVals.length : p.avg_chg_pct;
+        const avgPb = pbVals.length ? pbVals.reduce((a, b) => a + b, 0) / pbVals.length : p.avg_pb;
         return `
           <button class="pool-pill pressable ${active ? 'active' : ''}" type="button" data-pool="${esc(p.id)}">
             <div class="pool-pill-top">
@@ -934,7 +959,7 @@ function renderPools() {
               <span class="pool-pill-cnt num">${dynCnt}</span>
             </div>
             <div class="pool-pill-stat num ${chg >= 0 ? 'txt-up' : 'txt-down'}">
-              ${fmtSigned(chg, 2, '%')} <span style="color:var(--text-tertiary); font-weight:500;">PB ${fmtNum(p.avg_pb, 2)}</span>
+              ${dynCnt > 0 ? fmtSigned(chg, 2, '%') : '--'} <span style="color:var(--text-tertiary); font-weight:500;">PB ${dynCnt > 0 ? fmtNum(avgPb, 2) : '--'}</span>
             </div>
           </button>
         `;
@@ -965,7 +990,7 @@ function renderPools() {
     ctxEl.innerHTML = `「${esc(netObj?.name)}」实业国央企主干 <strong class="num">${filtered.length}</strong> 只（已自动隔离防火墙标的）`;
   } else {
     const poolMeta = d.pools.find((p) => p.id === state.activePool);
-    filtered = d.stocks.filter((s) => s.pool_id === state.activePool && matchesOwnNav(s));
+    filtered = poolFilteredMap.get(state.activePool) || [];
     ctxEl.innerHTML = `<strong>${esc(poolMeta?.name)} · ${esc(poolMeta?.short)}</strong>（${filtered.length}只）：${esc(poolMeta?.strategy)}`;
   }
 
@@ -1007,6 +1032,10 @@ function renderPools() {
         ? `<button type="button" class="load-more-btn pressable" id="btn-load-more-fw">加载更多隔离标的（剩余 ${fwRem} 只）</button>`
         : '');
   }
+
+  requestAnimationFrame(() =>
+    syncSegmentThumb(document.getElementById('pool-own-group'), document.getElementById('pool-own-thumb'), '.qf-btn.active')
+  );
 }
 
 // =========================================================================
@@ -1017,7 +1046,24 @@ function renderTracker() {
   if (!d) return;
 
   const sasac = d.stocks.filter((s) => s.pool_id !== 'firewall');
-  const activePlans = sasac.filter((s) => s.buyback.stage >= 1);
+  const allActivePlans = sasac.filter((s) => s.buyback.stage >= 1);
+
+  // Sync Tab 3 Ownership & Below-NAV Filter Counters
+  const tcAll = document.getElementById('tqf-cnt-all');
+  const tcCen = document.getElementById('tqf-cnt-central');
+  const tcLoc = document.getElementById('tqf-cnt-local');
+  const tcNav = document.getElementById('tqf-cnt-nav');
+  if (tcAll) tcAll.textContent = String(allActivePlans.length);
+  if (tcCen) tcCen.textContent = String(allActivePlans.filter((s) => s.ownership !== 'local').length);
+  if (tcLoc) tcLoc.textContent = String(allActivePlans.filter((s) => s.ownership === 'local').length);
+  if (tcNav) tcNav.textContent = String(allActivePlans.filter((s) => s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1)).length);
+
+  const activePlans = allActivePlans.filter((s) => {
+    if (state.ownFilter === 'central' && s.ownership === 'local') return false;
+    if (state.ownFilter === 'local' && s.ownership !== 'local') return false;
+    if (state.onlyBelowNav && !(s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1))) return false;
+    return true;
+  });
 
   const counts = [0, 0, 0, 0, 0, 0];
   for (const s of activePlans) {
@@ -1069,6 +1115,10 @@ function renderTracker() {
 
   if (list.length === 0) {
     listEl.innerHTML = '<div class="empty-state">该筛选维度下暂无存续回购/增持计划</div>';
+    requestAnimationFrame(() => {
+      syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
+      syncSegmentThumb(document.getElementById('tracker-own-group'), document.getElementById('tracker-own-thumb'), '.qf-btn.active');
+    });
     return;
   }
 
@@ -1144,7 +1194,10 @@ function renderTracker() {
       ? `<button type="button" class="load-more-btn pressable" style="border-radius:14px; border:0.5px solid var(--border);" id="btn-load-more-tracker">加载更多回购追踪（剩余 ${rem} 只）</button>`
       : '');
 
-  syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
+  requestAnimationFrame(() => {
+    syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
+    syncSegmentThumb(document.getElementById('tracker-own-group'), document.getElementById('tracker-own-thumb'), '.qf-btn.active');
+  });
 }
 
 // =========================================================================
@@ -2084,10 +2137,15 @@ function switchTab(target) {
   }
   document.getElementById('main-scroll')?.scrollTo({ top: 0 });
 
-  if (target === 'tracker') {
+  if (target === 'pools') {
     requestAnimationFrame(() =>
-      syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'))
+      syncSegmentThumb(document.getElementById('pool-own-group'), document.getElementById('pool-own-thumb'), '.qf-btn.active')
     );
+  } else if (target === 'tracker') {
+    requestAnimationFrame(() => {
+      syncSegmentThumb(document.getElementById('tracker-segment'), document.getElementById('tracker-thumb'));
+      syncSegmentThumb(document.getElementById('tracker-own-group'), document.getElementById('tracker-own-thumb'), '.qf-btn.active');
+    });
   }
 }
 
@@ -2114,11 +2172,35 @@ function wireEvents() {
     settingsSheetCtrl.open();
   });
 
-  // Global delegation for opening stock detail sheets, pool/net slices, ownership/NAV filters & pagination
+  // Global delegation for opening stock detail sheets, 1-tap jump chips, pool/net slices, ownership/NAV filters & pagination
   document.getElementById('main-scroll')?.addEventListener('click', (e) => {
     const stockBtn = e.target.closest('[data-open-stock]');
     if (stockBtn) {
       openStockDetail(stockBtn.dataset.openStock);
+      return;
+    }
+    const jumpBtn = e.target.closest('[data-jump-filter]');
+    if (jumpBtn) {
+      const mode = jumpBtn.dataset.jumpFilter;
+      state.searchQuery = '';
+      state.activeSixNet = null;
+      const sIn = document.getElementById('pool-search');
+      const sClr = document.getElementById('pool-search-clear');
+      if (sIn) sIn.value = '';
+      if (sClr) sClr.hidden = true;
+      if (mode === 'nav') {
+        state.ownFilter = 'all';
+        state.onlyBelowNav = true;
+      } else {
+        state.ownFilter = mode;
+        state.onlyBelowNav = false;
+      }
+      state.poolLimit = 60;
+      state.fwLimit = 40;
+      state.trackerLimit = 50;
+      renderPools();
+      renderTracker();
+      switchTab('pools');
       return;
     }
     const ownBtn = e.target.closest('[data-own-filter]');
@@ -2126,14 +2208,18 @@ function wireEvents() {
       state.ownFilter = ownBtn.dataset.ownFilter;
       state.poolLimit = 60;
       state.fwLimit = 40;
+      state.trackerLimit = 50;
       renderPools();
+      renderTracker();
       return;
     }
-    if (e.target.closest('#btn-filter-below-nav')) {
+    if (e.target.closest('[data-nav-toggle]')) {
       state.onlyBelowNav = !state.onlyBelowNav;
       state.poolLimit = 60;
       state.fwLimit = 40;
+      state.trackerLimit = 50;
       renderPools();
+      renderTracker();
       return;
     }
     if (e.target.closest('#btn-load-more-pool')) {
@@ -2201,8 +2287,11 @@ function wireEvents() {
     renderTracker();
   });
   window.addEventListener('resize', () => {
-    if (state.activeTab === 'tracker') {
+    if (state.activeTab === 'pools') {
+      syncSegmentThumb(document.getElementById('pool-own-group'), document.getElementById('pool-own-thumb'), '.qf-btn.active');
+    } else if (state.activeTab === 'tracker') {
       syncSegmentThumb(seg, document.getElementById('tracker-thumb'));
+      syncSegmentThumb(document.getElementById('tracker-own-group'), document.getElementById('tracker-own-thumb'), '.qf-btn.active');
     }
   });
 
@@ -2321,6 +2410,7 @@ function init() {
   stockSheetCtrl = createSheetController({
     sheetEl: document.getElementById('stock-sheet'),
     handleEl: document.getElementById('sheet-handle-zone'),
+    extraDragEl: document.getElementById('stock-sheet-head'),
     backdropEl,
     appShellEl,
     onClose: () => {

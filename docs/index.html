@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>央企稳市雷达 · 国央企常态化稳市机制监测终端</title>
-  <meta name="description" content="基于2026年底国务院国资委央企常态化稳市机制与央行1.0%长期再贷款的iOS桌面系统性监测终端：六池矩阵、管辖防火墙、六级回购注销追踪与3秒公告排雷。" />
+  <title>国央企稳市雷达 · 全A股系统性监测终端</title>
+  <meta name="description" content="覆盖全A股1,300+家上市国企与央企的iOS桌面系统性监测终端：央企/国企/破净标签、六池矩阵、管辖防火墙、六级回购注销追踪与3秒公告排雷。" />
 
   <!-- iOS Standalone PWA Meta -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -83,18 +83,19 @@
               <circle cx="11" cy="11" r="8"></circle>
               <path d="m21 21-4.3-4.3"></path>
             </svg>
-            <input id="pool-search" class="search-input" type="search" inputmode="search" placeholder="搜索代码 / 名称 / 央企集团（含防火墙隔离核验）" autocomplete="off" />
+            <input id="pool-search" class="search-input" type="search" inputmode="search" placeholder="搜索代码 / 名称 / 国央企集团或行业（全A股 1,318 家）" autocomplete="off" />
             <button id="pool-search-clear" class="search-clear pressable" type="button" hidden aria-label="清除搜索">✕</button>
           </div>
 
           <!-- Ownership & Below-NAV Quick Filter Strip -->
           <div class="quick-filter-row" id="pool-quick-filters" aria-label="属性与破净筛选">
-            <div class="own-filter-group" role="group" aria-label="国企央企筛选">
-              <button class="qf-btn pressable active" type="button" data-own-filter="all">全部 <span class="qf-cnt num" id="qf-cnt-all"></span></button>
-              <button class="qf-btn pressable" type="button" data-own-filter="central">央企 <span class="qf-cnt num" id="qf-cnt-central"></span></button>
-              <button class="qf-btn pressable" type="button" data-own-filter="local">国企 <span class="qf-cnt num" id="qf-cnt-local"></span></button>
+            <div class="own-filter-group" id="pool-own-group" role="group" aria-label="国企央企筛选">
+              <div class="qf-thumb" id="pool-own-thumb"></div>
+              <button class="qf-btn active" type="button" data-own-filter="all">全部 <span class="qf-cnt num" id="qf-cnt-all"></span></button>
+              <button class="qf-btn" type="button" data-own-filter="central">央企 <span class="qf-cnt num" id="qf-cnt-central"></span></button>
+              <button class="qf-btn" type="button" data-own-filter="local">国企 <span class="qf-cnt num" id="qf-cnt-local"></span></button>
             </div>
-            <button class="qf-btn qf-pb pressable" type="button" id="btn-filter-below-nav" aria-pressed="false">仅看破净 <span class="qf-cnt num" id="qf-cnt-nav"></span></button>
+            <button class="qf-btn qf-pb pressable" type="button" id="btn-filter-below-nav" data-nav-toggle="true" aria-pressed="false">仅看破净 <span class="qf-cnt num" id="qf-cnt-nav"></span></button>
           </div>
 
           <!-- 26万亿「六张网」交叉切片条 -->
@@ -152,6 +153,17 @@
             <button class="segment-btn" type="button" data-filter="warn">拖延/稀释</button>
           </div>
 
+          <!-- Unified Ownership & Below-NAV Filter Strip (identical to 六池矩阵) -->
+          <div class="quick-filter-row" id="tracker-quick-filters" aria-label="回购追踪属性与破净筛选">
+            <div class="own-filter-group" id="tracker-own-group" role="group" aria-label="国企央企筛选">
+              <div class="qf-thumb" id="tracker-own-thumb"></div>
+              <button class="qf-btn active" type="button" data-own-filter="all">全部 <span class="qf-cnt num" id="tqf-cnt-all"></span></button>
+              <button class="qf-btn" type="button" data-own-filter="central">央企 <span class="qf-cnt num" id="tqf-cnt-central"></span></button>
+              <button class="qf-btn" type="button" data-own-filter="local">国企 <span class="qf-cnt num" id="tqf-cnt-local"></span></button>
+            </div>
+            <button class="qf-btn qf-pb pressable" type="button" id="btn-tracker-below-nav" data-nav-toggle="true" aria-pressed="false">仅看破净 <span class="qf-cnt num" id="tqf-cnt-nav"></span></button>
+          </div>
+
           <div id="tracker-funnel" class="card funnel-card"></div>
           <div id="tracker-list" class="tracker-list"></div>
         </div>
@@ -164,7 +176,7 @@
           <div class="card verifier-input-card">
             <div class="card-head-row">
               <div>
-                <div class="card-title">选央企带入底表 · 或直接粘贴公告原文</div>
+                <div class="card-title">选国央企带入底表 · 或直接粘贴公告原文</div>
                 <div class="card-sub">自动抽取下限、全注销、借款合同与定增稀释，3秒亮灯裁决</div>
               </div>
             </div>

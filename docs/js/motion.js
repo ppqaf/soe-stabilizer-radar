@@ -52,9 +52,9 @@ export function tweenNumber(el, fromVal, toVal, formatter, duration = 360) {
 /**
  * Sync the liquid pill thumb inside a segmented control to the active button.
  */
-export function syncSegmentThumb(containerEl, thumbEl) {
+export function syncSegmentThumb(containerEl, thumbEl, activeSelector = '.segment-btn.active') {
   if (!containerEl || !thumbEl) return;
-  const active = containerEl.querySelector('.segment-btn.active');
+  const active = containerEl.querySelector(activeSelector);
   if (!active) return;
   const cRect = containerEl.getBoundingClientRect();
   const aRect = active.getBoundingClientRect();
@@ -182,9 +182,10 @@ export function bindPullToRefresh({ scrollEl, indicatorEl, ringEl, labelEl, onRe
 
 /**
  * Interactive Draggable iOS Bottom Sheet Controller.
- * Supports 1:1 finger tracking, velocity dismissal, backdrop interrupt, and app-shell recess.
+ * Supports 1:1 finger tracking across handle + sticky header, progressive backdrop opacity,
+ * velocity dismissal, interruptible backdrop tap, and app-shell recess.
  */
-export function createSheetController({ sheetEl, handleEl, backdropEl, appShellEl, onClose }) {
+export function createSheetController({ sheetEl, handleEl, extraDragEl, backdropEl, appShellEl, onClose }) {
   let isOpen = false;
   let dragging = false;
   let startY = 0;
@@ -194,6 +195,7 @@ export function createSheetController({ sheetEl, handleEl, backdropEl, appShellE
   function open() {
     isOpen = true;
     backdropEl.hidden = false;
+    backdropEl.style.opacity = '';
     sheetEl.hidden = false;
     sheetEl.style.transform = '';
     requestAnimationFrame(() => {
@@ -206,6 +208,7 @@ export function createSheetController({ sheetEl, handleEl, backdropEl, appShellE
   function close() {
     if (!isOpen) return;
     isOpen = false;
+    backdropEl.style.opacity = '';
     backdropEl.classList.remove('open');
     sheetEl.classList.remove('open', 'dragging');
     sheetEl.style.transform = '';
@@ -221,50 +224,60 @@ export function createSheetController({ sheetEl, handleEl, backdropEl, appShellE
     }, REDUCED_MOTION() ? 10 : 380);
   }
 
-  const dragTarget = handleEl || sheetEl;
+  const targets = [handleEl, extraDragEl].filter(Boolean);
+  if (targets.length === 0) targets.push(sheetEl);
 
-  dragTarget.addEventListener(
-    'touchstart',
-    (e) => {
-      if (!isOpen || e.touches.length !== 1) return;
-      dragging = true;
-      startY = e.touches[0].clientY;
-      currentDy = 0;
-      startTime = performance.now();
-      sheetEl.classList.add('dragging');
-    },
-    { passive: true }
-  );
+  for (const dragTarget of targets) {
+    dragTarget.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!isOpen || e.touches.length !== 1) return;
+        if (e.target.closest('button, a, input, select, textarea')) return;
+        dragging = true;
+        startY = e.touches[0].clientY;
+        currentDy = 0;
+        startTime = performance.now();
+        sheetEl.classList.add('dragging');
+      },
+      { passive: true }
+    );
 
-  dragTarget.addEventListener(
-    'touchmove',
-    (e) => {
-      if (!dragging) return;
-      const dy = e.touches[0].clientY - startY;
-      // Gentle upward resistance, 1:1 downward tracking
-      currentDy = dy < 0 ? dy * 0.18 : dy;
-      sheetEl.style.transform = `translate(-50%, ${currentDy.toFixed(1)}px)`;
-    },
-    { passive: true }
-  );
+    dragTarget.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!dragging) return;
+        const dy = e.touches[0].clientY - startY;
+        // Gentle upward resistance, 1:1 downward tracking
+        currentDy = dy < 0 ? dy * 0.18 : dy;
+        sheetEl.style.transform = `translate(-50%, ${currentDy.toFixed(1)}px)`;
+        if (currentDy > 0) {
+          const sheetH = sheetEl.getBoundingClientRect().height || 520;
+          const ratio = Math.min(1, currentDy / sheetH);
+          backdropEl.style.opacity = String(Math.max(0.15, 1 - ratio * 0.85).toFixed(3));
+        }
+      },
+      { passive: true }
+    );
 
-  dragTarget.addEventListener(
-    'touchend',
-    () => {
-      if (!dragging) return;
-      dragging = false;
-      sheetEl.classList.remove('dragging');
-      const dt = Math.max(16, performance.now() - startTime);
-      const velocity = currentDy / dt; // px/ms
-      const sheetH = sheetEl.getBoundingClientRect().height || 420;
-      if (currentDy > sheetH * 0.25 || velocity > 0.55) {
-        close();
-      } else {
-        sheetEl.style.transform = '';
-      }
-    },
-    { passive: true }
-  );
+    dragTarget.addEventListener(
+      'touchend',
+      () => {
+        if (!dragging) return;
+        dragging = false;
+        sheetEl.classList.remove('dragging');
+        const dt = Math.max(16, performance.now() - startTime);
+        const velocity = currentDy / dt; // px/ms
+        const sheetH = sheetEl.getBoundingClientRect().height || 420;
+        if (currentDy > sheetH * 0.24 || velocity > 0.52) {
+          close();
+        } else {
+          sheetEl.style.transform = '';
+          backdropEl.style.opacity = '';
+        }
+      },
+      { passive: true }
+    );
+  }
 
   return { open, close, isOpen: () => isOpen };
 }
