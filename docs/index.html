@@ -106,6 +106,9 @@
             </div>
           </div>
 
+          <!-- 1-Tap Institutional Quality & Catalyst Smart Chips (Composable, live counts) -->
+          <div id="pool-smart-chips" class="h-scroll-row smart-chips-row" aria-label="质地与红利快捷条件"></div>
+
           <!-- 26万亿「六张网」交叉切片条 -->
           <div class="slice-section">
             <div class="slice-head">
@@ -118,11 +121,27 @@
             </div>
           </div>
 
-          <!-- 6-Pool Horizontal Selector -->
+          <!-- 6-Pool Horizontal Selector (with leading 全实业池 cross-pool view) -->
           <div id="pool-pills" class="h-scroll-row pool-pills" role="tablist" aria-label="机制池切换"></div>
 
-          <!-- Active Pool Strategy Context -->
-          <div id="pool-context-banner" class="context-banner"></div>
+          <!-- Conditional Active-Filter Summary Strip (0px when no filter active) -->
+          <div id="pool-active-bar" class="active-filter-bar" hidden></div>
+
+          <!-- Active Pool Strategy Context + Inline Direct Sort Control -->
+          <div class="toolbar-card">
+            <div class="toolbar-top">
+              <div id="pool-context-banner" class="toolbar-ctx"></div>
+              <button type="button" id="pool-sort-toggle" class="sort-trigger pressable" aria-expanded="false">
+                <span id="pool-sort-label">综合↓</span>
+                <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><path d="m6 9 6 6 6-6"></path></svg>
+              </button>
+            </div>
+            <div id="pool-sort-body" class="disclosure-body" data-open="false">
+              <div class="disclosure-inner">
+                <div id="pool-sort-options" class="sort-options-row"></div>
+              </div>
+            </div>
+          </div>
 
           <!-- Filtered Stock List -->
           <div id="pool-list" class="stock-list"></div>
@@ -143,6 +162,7 @@
             </button>
             <div id="firewall-body" class="disclosure-body" data-open="false">
               <div class="disclosure-inner">
+                <div id="firewall-subfilters" class="subfilter-strip"></div>
                 <div id="firewall-list" class="stock-list compact-list"></div>
               </div>
             </div>
@@ -175,7 +195,29 @@
             </div>
           </div>
 
+          <!-- 1-Tap Buyback Quality & Cushion Chips -->
+          <div id="tracker-smart-chips" class="h-scroll-row smart-chips-row" aria-label="回购质地与安全垫条件"></div>
+
           <div id="tracker-funnel" class="card funnel-card"></div>
+
+          <!-- Conditional Active-Filter Bar + Direct Sort Bar for Tracker -->
+          <div id="tracker-active-bar" class="active-filter-bar" hidden></div>
+
+          <div class="toolbar-card compact-toolbar">
+            <div class="toolbar-top">
+              <div id="tracker-context-banner" class="toolbar-ctx"></div>
+              <button type="button" id="tracker-sort-toggle" class="sort-trigger pressable" aria-expanded="false">
+                <span id="tracker-sort-label">进度优先</span>
+                <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><path d="m6 9 6 6 6-6"></path></svg>
+              </button>
+            </div>
+            <div id="tracker-sort-body" class="disclosure-body" data-open="false">
+              <div class="disclosure-inner">
+                <div id="tracker-sort-options" class="sort-options-row"></div>
+              </div>
+            </div>
+          </div>
+
           <div id="tracker-list" class="tracker-list"></div>
         </div>
       </section>
@@ -188,7 +230,7 @@
             <div class="card-head-row">
               <div>
                 <div class="card-title">选国央企带入底表 · 或直接粘贴公告原文</div>
-                <div class="card-sub">自动抽取下限、全注销、借款合同与定增稀释，3秒亮灯裁决</div>
+                <div class="card-sub">选股自动带入真实估值与最新回购参数，3秒亮灯裁决</div>
               </div>
             </div>
 
@@ -197,9 +239,13 @@
                 <circle cx="11" cy="11" r="8"></circle>
                 <path d="m21 21-4.3-4.3"></path>
               </svg>
-              <input id="verifier-stock-input" class="search-input" type="text" placeholder="输入代码或名称自动带入 PB / 锁仓率 / 市值（如 600970）" autocomplete="off" />
+              <input id="verifier-stock-input" class="search-input" type="text" placeholder="搜索代码 / 名称 / 行业（如 600970 或 电力）" autocomplete="off" />
+              <button id="verifier-stock-clear" class="search-clear pressable" type="button" hidden aria-label="清空选股输入">✕</button>
               <div id="verifier-suggest" class="suggest-dropdown" hidden></div>
             </div>
+
+            <!-- 1-Tap Quick-Pick Chips (Starred + Active Buybacks) -->
+            <div id="verifier-quick-picks" class="h-scroll-row smart-chips-row" style="margin-bottom:8px;"></div>
 
             <div id="verifier-selected-bar" class="selected-stock-bar" hidden></div>
 
@@ -233,9 +279,10 @@
                 <select id="v-stage" class="select-input">
                   <option value="3">3级·正式借款合同</option>
                   <option value="4">4级·已场内实买</option>
+                  <option value="5">5级·已折价买完</option>
+                  <option value="6">6级·已工商注销</option>
                   <option value="2">2级·仅贷款承诺函</option>
                   <option value="1">1级·口头提议</option>
-                  <option value="6">6级·已工商注销</option>
                 </select>
               </div>
               <div class="quick-field">
