@@ -3,6 +3,9 @@ import {
   syncSegmentThumb,
   bindPullToRefresh,
   createSheetController,
+  triggerShake,
+  animateContentReveal,
+  prefersReducedMotion,
 } from './motion.js';
 import {
   calcCas33Pct,
@@ -58,6 +61,13 @@ const TAB_TITLES = {
   verifier: '3秒排雷',
 };
 
+const TAB_ORDER = {
+  triage: 0,
+  pools: 1,
+  tracker: 2,
+  verifier: 3,
+};
+
 const STAGE_SHORT = ['1提议', '2预案', '3签约', '4实买', '5买完', '6注销★'];
 
 function loadFavoritesStore() {
@@ -88,6 +98,9 @@ const state = {
   favSort: 'added',
   favClearArmed: false,
   activeTab: 'triage',
+  tabScrollTop: { triage: 0, pools: 0, tracker: 0, verifier: 0 },
+  isSyncing: false,
+  hasRenderedTriage: false,
   activePool: 'core_benefit',
   activeSixNet: null,
   ownFilter: 'all',
@@ -123,6 +136,7 @@ const state = {
   prevSeenBackup: null,
   verifierStock: null,
   verifierAutoFilled: false,
+  verifierPrevMetrics: null,
   verifierClearBackup: null,
   tokenClearArmed: false,
   openStockCode: null,
@@ -140,6 +154,7 @@ const state = {
 let stockSheetCtrl = null;
 let settingsSheetCtrl = null;
 let toastTimer = null;
+let toastHideTimer = null;
 
 function isBelowNavStock(s) {
   return Boolean(s && (s.is_below_nav || (s.pb != null && s.pb > 0 && s.pb < 1.0)));
@@ -330,6 +345,45 @@ function computeFavTracking(s, rec) {
   return { retPct, alerts };
 }
 
+function syncStarUIInPlace(code, starred, playMotion = true) {
+  const sel = `[data-toggle-star="${CSS.escape(code)}"]`;
+  document.querySelectorAll(sel).forEach((btn) => {
+    btn.classList.toggle('is-starred', starred);
+    btn.setAttribute('aria-pressed', String(starred));
+    btn.setAttribute('aria-label', starred ? '移出收藏夹' : '加入收藏夹');
+    if (playMotion && !prefersReducedMotion()) {
+      const cls = starred ? 'pop' : 'unpop';
+      btn.classList.remove('pop', 'unpop');
+      void btn.offsetWidth;
+      btn.classList.add(cls);
+    }
+  });
+
+  // Update cross-tab ★ favorite toggle pill counters in place without tearing down 60+ list rows
+  const totalFavs = getFavoriteCount();
+  const cFav2 = document.getElementById('qf-cnt-fav');
+  const favBtn2 = document.getElementById('btn-filter-fav');
+  if (cFav2) cFav2.textContent = String(totalFavs);
+  if (favBtn2) favBtn2.hidden = totalFavs === 0;
+
+  if (state.data) {
+    const activePlans = state.data.stocks.filter((x) => x.pool_id !== 'firewall' && x.buyback.stage >= 1);
+    const favPlanCnt = activePlans.filter((x) => isStarred(x.code)).length;
+    const tcFav = document.getElementById('tqf-cnt-fav');
+    const favBtn3 = document.getElementById('btn-tracker-fav');
+    if (tcFav) tcFav.textContent = String(favPlanCnt);
+    if (favBtn3) favBtn3.hidden = totalFavs === 0;
+  }
+
+  // Keep Tab 1 Watchlist Cockpit & Tab 4 Quick-Pick Chips fresh without disturbing open Detail Sheet or Tab 2/3 list scroll!
+  renderTriage();
+  renderVerifierQuickPicks();
+  if (state.onlyFavorites) {
+    renderPools();
+    renderTracker();
+  }
+}
+
 function toggleFavorite(code) {
   const s = state.stockMap.get(code);
   if (!s) return;
@@ -338,11 +392,11 @@ function toggleFavorite(code) {
     delete state.favorites[code];
     saveFavoritesStore(state.favorites);
     if (getFavoriteCount() === 0) state.onlyFavorites = false;
-    renderAll();
+    syncStarUIInPlace(code, false, true);
     showToast(`已移出收藏夹 · ${s.name}`, '撤销', () => {
       state.favorites[code] = backup;
       saveFavoritesStore(state.favorites);
-      renderAll();
+      syncStarUIInPlace(code, true, true);
     });
   } else {
     const nowCst = new Date(Date.now() + 8 * 3600000);
@@ -358,19 +412,14 @@ function toggleFavorite(code) {
     };
     saveFavoritesStore(state.favorites);
     if (navigator.vibrate) navigator.vibrate(10);
-    renderAll();
-    // Play Apple spring pop animation on newly lit star icons for this stock
-    requestAnimationFrame(() => {
-      document.querySelectorAll(`[data-toggle-star="${CSS.escape(code)}"]`).forEach((btn) => {
-        btn.classList.remove('pop');
-        void btn.offsetWidth;
-        btn.classList.add('pop');
-      });
-    });
+    syncStarUIInPlace(code, true, true);
     // Ensure live quote sync for this newly tracked stock immediately if not yet live
     if (s.freshness?.quote !== 'live') {
       syncDirectLiveQuotes([code]).then((n) => {
-        if (n > 0) renderAll();
+        if (n > 0) {
+          renderTriage();
+          tweenVisibleStockPrices([s]);
+        }
       });
     }
     showToast(`已加入重点跟踪 · ${s.name}${s.price != null ? `（基准 ¥${s.price.toFixed(2)}）` : ''}`, null, null, 2200);
@@ -444,6 +493,7 @@ function showToast(msg, actionLabel = null, onAction = null, duration = 3400) {
   if (!toast || !msgEl) return;
 
   clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   msgEl.textContent = msg;
   if (actionLabel && onAction) {
     btn.textContent = actionLabel;
@@ -466,12 +516,13 @@ function hideToast() {
   const toast = document.getElementById('toast');
   if (!toast) return;
   toast.classList.remove('show');
-  setTimeout(() => {
+  clearTimeout(toastHideTimer);
+  toastHideTimer = setTimeout(() => {
     if (!toast.classList.contains('show')) toast.hidden = true;
-  }, 260);
+  }, prefersReducedMotion() ? 10 : 230);
 }
 
-// --- Theme Management (Follow iOS Auto + 1-tap override) ---
+// --- Theme Management (Follow iOS Auto + 1-tap override with smooth icon rotation) ---
 function initTheme() {
   const saved = localStorage.getItem(STORAGE_KEYS.theme) || 'auto';
   applyTheme(saved, false);
@@ -495,6 +546,11 @@ function applyTheme(mode, notify) {
     } else {
       icon.innerHTML =
         '<circle cx="12" cy="12" r="9"></circle><path d="M12 3v18"></path><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"></path>';
+    }
+    if (notify && !prefersReducedMotion()) {
+      icon.classList.remove('theme-icon-spin');
+      void icon.offsetWidth;
+      icon.classList.add('theme-icon-spin');
     }
   }
   if (notify) {
@@ -728,6 +784,19 @@ function computeVisitDiff(data) {
   }
 }
 
+function tweenVisibleStockPrices(stocks) {
+  if (!stocks || prefersReducedMotion()) return;
+  for (const s of stocks) {
+    if (s._prevPrice == null || s.price == null || Math.abs(s._prevPrice - s.price) < 1e-4) continue;
+    const prev = s._prevPrice;
+    const cur = s.price;
+    document.querySelectorAll(`[data-live-px="${CSS.escape(s.code)}"]`).forEach((el) => {
+      tweenNumber(el, prev, cur, (v) => v.toFixed(2), 320, { flash: true });
+    });
+    s._prevPrice = cur;
+  }
+}
+
 function markDiffRead() {
   if (!state.data) return;
   const currentMap = {};
@@ -739,21 +808,33 @@ function markDiffRead() {
     };
   }
   const backup = state.prevSeenBackup || localStorage.getItem(STORAGE_KEYS.lastSeen);
-  localStorage.setItem(STORAGE_KEYS.lastSeen, JSON.stringify({ at: state.data.meta.generated_at_cst, map: currentMap }));
-  state.diffCodes = new Set();
-  state.diffSummary = '';
-  renderAll();
-  showToast('已标记全部新变化为已阅', '撤销', () => {
-    if (backup) {
-      localStorage.setItem(STORAGE_KEYS.lastSeen, backup);
-      computeVisitDiff(state.data);
-      renderAll();
-    }
-  });
+  const finish = () => {
+    localStorage.setItem(STORAGE_KEYS.lastSeen, JSON.stringify({ at: state.data.meta.generated_at_cst, map: currentMap }));
+    state.diffCodes = new Set();
+    state.diffSummary = '';
+    renderAll();
+    showToast('已标记全部新变化为已阅', '撤销', () => {
+      if (backup) {
+        localStorage.setItem(STORAGE_KEYS.lastSeen, backup);
+        computeVisitDiff(state.data);
+        renderAll();
+      }
+    });
+  };
+
+  const banner = document.getElementById('diff-banner-el');
+  if (banner && !prefersReducedMotion()) {
+    banner.classList.add('is-closing');
+    setTimeout(finish, 180);
+  } else {
+    finish();
+  }
 }
 
 // --- Data Loading ---
 async function loadDashboard(isRefresh = false) {
+  if (state.isSyncing) return '正在同步中…';
+  state.isSyncing = true;
   updateFreshnessPill('syncing', '正在同步最新快照…');
   try {
     const res = await fetch(`./data/dashboard.json?t=${Date.now()}`, { cache: 'no-store' });
@@ -768,29 +849,40 @@ async function loadDashboard(isRefresh = false) {
     const liveCount = await syncDirectLiveQuotes();
     if (liveCount > 0) {
       renderAll();
-      updateFreshnessPill('live', `直连实时 ${state.liveSyncedAt} · ${getBeijingClock().phase}`);
+      tweenVisibleStockPrices(state.data.stocks);
+      updateFreshnessPill('live', `直连实时 ${state.liveSyncedAt} · ${getBeijingClock().phase}`, isRefresh);
       return `已同步 ${liveCount} 只实时行情`;
     } else {
-      updateFreshnessPill('eod', `盘后快照 ${data.meta.generated_at_cst.slice(5)}`);
+      updateFreshnessPill('eod', `盘后快照 ${data.meta.generated_at_cst.slice(5)}`, isRefresh);
       return `已拉取最新快照 (${data.meta.latest_trade_date})`;
     }
   } catch (err) {
+    const pill = document.getElementById('freshness-pill');
     if (state.data) {
-      updateFreshnessPill('eod', `本地缓存 ${state.data.meta.latest_trade_date}`);
+      updateFreshnessPill('error', `本地缓存 ${state.data.meta.latest_trade_date}`);
+      triggerShake(pill);
       throw err;
     }
     document.getElementById('triage-content').innerHTML =
       '<div class="empty-state">数据加载失败，请下拉重试或检查网络连接。</div>';
-    updateFreshnessPill('eod', '离线模式');
+    updateFreshnessPill('error', '离线模式');
+    triggerShake(pill);
     throw err;
+  } finally {
+    state.isSyncing = false;
   }
 }
 
-function updateFreshnessPill(mode, text) {
+function updateFreshnessPill(mode, text, pulseComplete = false) {
+  const pill = document.getElementById('freshness-pill');
   const dot = document.getElementById('freshness-dot');
   const txt = document.getElementById('freshness-text');
   if (dot) dot.className = `freshness-dot ${mode}`;
   if (txt) txt.textContent = text;
+  if (pill && pulseComplete && mode === 'live' && !prefersReducedMotion()) {
+    pill.classList.add('just-synced');
+    setTimeout(() => pill.classList.remove('just-synced'), 1100);
+  }
 }
 
 // --- Render All Views ---
@@ -962,7 +1054,7 @@ function renderTriage() {
   // Optional "Since last visit" Diff Banner (only shows when non-empty)
   if (state.diffSummary) {
     html += `
-      <div class="diff-banner">
+      <div class="diff-banner" id="diff-banner-el">
         <span class="diff-text">${esc(state.diffSummary)}</span>
         <button class="diff-btn pressable" type="button" id="mark-diff-read-btn">标为已阅</button>
       </div>
@@ -1071,7 +1163,7 @@ function renderTriage() {
             <span class="thermo-big num ${activeCancelPct >= 70 ? 'txt-ok' : 'txt-info'}">${fmtNum(activeCancelPct, 1, '%')}</span>
           </div>
           <div class="gauge-track">
-            <div class="gauge-fill ${cancelTone}" style="width: ${Math.min(100, activeCancelPct || 0)}%"></div>
+            <div class="gauge-fill ${cancelTone}" id="thermo-cancel-fill" data-target-pct="${Math.max(0, Math.min(100, activeCancelPct || 0)).toFixed(1)}" style="clip-path: inset(0 ${(100 - Math.max(0, Math.min(100, state.hasRenderedTriage ? (activeCancelPct || 0) : 0))).toFixed(1)}% 0 0 round 999px);"></div>
             <div class="gauge-notch" style="left: 42%" title="2026全市场基线 42%"></div>
             <div class="gauge-notch target" style="left: 70%" title="2027Q1强兑现门槛 70%"></div>
           </div>
@@ -1087,7 +1179,7 @@ function renderTriage() {
             <span class="thermo-big num">${fmtNum(rl.conversion_pct, 1, '%')}</span>
           </div>
           <div class="gauge-track">
-            <div class="gauge-fill accent" style="width: ${Math.min(100, rl.conversion_pct || 0)}%"></div>
+            <div class="gauge-fill accent" id="thermo-relend-fill" data-target-pct="${Math.max(0, Math.min(100, rl.conversion_pct || 0)).toFixed(1)}" style="clip-path: inset(0 ${(100 - Math.max(0, Math.min(100, state.hasRenderedTriage ? (rl.conversion_pct || 0) : 0))).toFixed(1)}% 0 0 round 999px);"></div>
           </div>
           <div class="thermo-foot num">
             <span>已放款 ${rl.disbursed_yi}亿 / 签约 ${rl.signed_yi}亿 (缺口${rl.gap_yi}亿)</span>
@@ -1332,7 +1424,21 @@ function renderTriage() {
     </div>
   `;
 
+  const isFirstTriage = !state.hasRenderedTriage;
   container.innerHTML = html;
+  state.hasRenderedTriage = true;
+
+  if (isFirstTriage) {
+    animateContentReveal(container);
+    requestAnimationFrame(() => {
+      ['thermo-cancel-fill', 'thermo-relend-fill'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const pct = parseFloat(el.dataset.targetPct || '0') || 0;
+        el.style.clipPath = `inset(0 ${(100 - pct).toFixed(1)}% 0 0 round 999px)`;
+      });
+    });
+  }
 
   // Tween live benchmark numbers if updated
   if (b.csi300?._prevPrice != null && b.csi300._prevPrice !== b.csi300.price) {
@@ -1346,14 +1452,26 @@ function renderTriage() {
   bindDisclosure('sop-toggle', 'sop-body');
 }
 
-// Shared Conditional Active-Filter Pill Bar ("此刻没用的，就不出现" + "再按能收回")
+// Shared Conditional Active-Filter Pill Bar (smooth 0fr <-> 1fr disclosure, 0px collapsed gap!)
 function renderActiveFilterBar(barEl, scope, pills) {
   if (!barEl) return;
+  const wrap = barEl.closest('.active-bar-wrap');
   if (!pills.length) {
-    barEl.hidden = true;
-    barEl.innerHTML = '';
+    if (wrap) {
+      wrap.setAttribute('data-open', 'false');
+    } else {
+      barEl.hidden = true;
+    }
+    // Keep pills briefly while collapsing smoothly so height doesn't snap before 0fr finishes
+    clearTimeout(barEl._clearTimer);
+    barEl._clearTimer = setTimeout(() => {
+      if (!wrap || wrap.getAttribute('data-open') === 'false') {
+        barEl.innerHTML = '';
+      }
+    }, prefersReducedMotion() ? 10 : 220);
     return;
   }
+  clearTimeout(barEl._clearTimer);
   barEl.hidden = false;
   barEl.innerHTML = `
     <div class="active-filter-pills">
@@ -1366,6 +1484,9 @@ function renderActiveFilterBar(barEl, scope, pills) {
     </div>
     <button class="filter-reset-btn pressable" type="button" data-reset-filters="${esc(scope)}">重置</button>
   `;
+  if (wrap) {
+    requestAnimationFrame(() => wrap.setAttribute('data-open', 'true'));
+  }
 }
 
 // =========================================================================
@@ -1999,72 +2120,154 @@ function renderVerifier() {
   const m = res.metrics;
 
   const supportPct = m.supportPct ?? 0;
-  const supportBar = Math.min(100, (supportPct / 3.0) * 100);
+  const supportBar = Math.max(0, Math.min(100, (supportPct / 3.0) * 100));
   const coverX = m.fcfCover;
   const coverBar = coverX != null ? Math.max(0, Math.min(100, (coverX / 3.0) * 100)) : 0;
 
-  resultEl.innerHTML = `
-    <div class="verdict-hero ${res.level}">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-        <span class="badge ${badgeClass(res.level)}">${state.verifierStock ? `${esc(state.verifierStock.name)} ${esc(state.verifierStock.code)}` : '基准模型'}</span>
-        <span class="num" style="font-size:12px; font-weight:600;">PB ${fmtNum(m.pb, 2, 'x')} · 息差 ${m.impact.spreadBp != null ? `${m.impact.spreadBp >= 0 ? '+' : ''}${m.impact.spreadBp}bp` : '--'}</span>
-      </div>
-      <div class="verdict-title" style="margin-top:6px;">${esc(res.title)}</div>
-      <div class="verdict-desc">${esc(res.summary)}</div>
-    </div>
-
-    <div class="check-rows">
-      <div class="check-row">
-        <div class="check-row-top">
-          <span class="thermo-name">1. 会计净资产增厚 (CAS 33 &amp; 举债注销)</span>
-          <span class="badge ${m.pb < 1 ? 'badge-green' : 'badge-amber'} num">${m.pb < 1 ? '破净正增厚' : 'PB≥1 净摊薄'}</span>
+  // Mount DOM scaffold ONCE so verdict hero color, GPU clip-path gauges, and numbers morph smoothly in place!
+  if (!resultEl.dataset.mounted) {
+    resultEl.innerHTML = `
+      <div class="verdict-hero" id="vr-hero">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <span class="badge" id="vr-stock-badge"></span>
+          <span class="num" id="vr-pb-spread" style="font-size:12px; font-weight:600;"></span>
         </div>
-        <div class="thermo-foot num">
-          <span>集团增持每1元调增资本公积 <strong>${fmtSigned(m.cas33, 1, '%')}</strong></span>
-          <span>ΔBVPS <strong>${fmtSigned(m.impact.deltaBvps, 2, '%')}</strong> / 税前ΔEPS <strong>${fmtSigned(m.impact.deltaEpsPre, 2, '%')}</strong></span>
-        </div>
+        <div class="verdict-title" id="vr-title" style="margin-top:6px;"></div>
+        <div class="verdict-desc" id="vr-desc"></div>
       </div>
 
-      <div class="check-row">
-        <div class="check-row-top">
-          <span class="thermo-name">2. 真实自由流通盘支撑度 (门槛 ≥1.5%)</span>
-          <span class="badge ${supportPct >= 1.5 ? 'badge-green' : 'badge-amber'} num">${fmtNum(supportPct, 2, '%')}</span>
+      <div class="check-rows">
+        <div class="check-row">
+          <div class="check-row-top">
+            <span class="thermo-name">1. 会计净资产增厚 (CAS 33 &amp; 举债注销)</span>
+            <span class="badge num" id="vr-pb-badge"></span>
+          </div>
+          <div class="thermo-foot num" id="vr-cas-foot"></div>
         </div>
-        <div class="gauge-track">
-          <div class="gauge-fill ${supportPct >= 1.5 ? 'ok' : 'warn'}" style="width:${supportBar}%"></div>
-          <div class="gauge-notch target" style="left:50%" title="1.5%有效支撑线"></div>
-        </div>
-        <div class="thermo-foot num">
-          <span>总市值 ${fmtNum(m.mcap, 0, '亿')} · 锁仓 ${(m.lockup * 100).toFixed(1)}% · 真实流通 ${fmtNum(m.mcap * (1 - m.lockup), 0, '亿')}</span>
-          <span>强支撑 ≥3.0%</span>
-        </div>
-      </div>
 
-      <div class="check-row">
-        <div class="check-row-top">
-          <span class="thermo-name">3. 净股本变动审计 (必须 &lt;0%)</span>
-          <span class="badge ${m.netShareChange < 0 ? 'badge-green' : 'badge-red'} num">${fmtSigned(m.netShareChange, 2, '%')}</span>
+        <div class="check-row">
+          <div class="check-row-top">
+            <span class="thermo-name">2. 真实自由流通盘支撑度 (门槛 ≥1.5%)</span>
+            <span class="badge num" id="vr-sup-badge"></span>
+          </div>
+          <div class="gauge-track">
+            <div class="gauge-fill" id="vr-sup-fill"></div>
+            <div class="gauge-notch target" style="left:50%" title="1.5%有效支撑线"></div>
+          </div>
+          <div class="thermo-foot num" id="vr-sup-foot"></div>
         </div>
-        <div class="thermo-foot">
-          <span>${m.netShareChange < 0 ? '真实缩股：增厚每股盈利与股息含金量' : '触发净稀释红灯：激励或定增/转债反噬缩股'}</span>
-        </div>
-      </div>
 
-      <div class="check-row">
-        <div class="check-row-top">
-          <span class="thermo-name">4. 跨周期3年余量FCF还本覆盖 (安全 ≥1.0x)</span>
-          <span class="badge ${coverX != null && coverX >= 1.0 ? 'badge-green' : 'badge-red'} num">${coverX != null ? `${coverX}x` : '--'}</span>
+        <div class="check-row">
+          <div class="check-row-top">
+            <span class="thermo-name">3. 净股本变动审计 (必须 &lt;0%)</span>
+            <span class="badge num" id="vr-net-badge"></span>
+          </div>
+          <div class="thermo-foot" id="vr-net-foot"></div>
         </div>
-        <div class="gauge-track">
-          <div class="gauge-fill ${coverX != null && coverX >= 1.0 ? 'ok' : 'danger'}" style="width:${coverBar}%"></div>
-          <div class="gauge-notch target" style="left:33.3%" title="1.0x还本安全线"></div>
-        </div>
-        <div class="thermo-foot">
-          <span>防“借新债发股息”：按跨周期中枢现金流扣除分红后验算3年还本能力</span>
+
+        <div class="check-row">
+          <div class="check-row-top">
+            <span class="thermo-name">4. 跨周期3年余量FCF还本覆盖 (安全 ≥1.0x)</span>
+            <span class="badge num" id="vr-cov-badge"></span>
+          </div>
+          <div class="gauge-track">
+            <div class="gauge-fill" id="vr-cov-fill"></div>
+            <div class="gauge-notch target" style="left:33.3%" title="1.0x还本安全线"></div>
+          </div>
+          <div class="thermo-foot">
+            <span>防“借新债发股息”：按跨周期中枢现金流扣除分红后验算3年还本能力</span>
+          </div>
         </div>
       </div>
-    </div>
-  `;
+    `;
+    resultEl.dataset.mounted = '1';
+  }
+
+  const hero = document.getElementById('vr-hero');
+  const stockBadge = document.getElementById('vr-stock-badge');
+  const pbSpread = document.getElementById('vr-pb-spread');
+  const titleEl = document.getElementById('vr-title');
+  const descEl = document.getElementById('vr-desc');
+  const pbBadge = document.getElementById('vr-pb-badge');
+  const casFoot = document.getElementById('vr-cas-foot');
+  const supBadge = document.getElementById('vr-sup-badge');
+  const supFill = document.getElementById('vr-sup-fill');
+  const supFoot = document.getElementById('vr-sup-foot');
+  const netBadge = document.getElementById('vr-net-badge');
+  const netFoot = document.getElementById('vr-net-foot');
+  const covBadge = document.getElementById('vr-cov-badge');
+  const covFill = document.getElementById('vr-cov-fill');
+
+  if (hero) hero.className = `verdict-hero ${res.level}`;
+  if (stockBadge) {
+    stockBadge.className = `badge ${badgeClass(res.level)}`;
+    stockBadge.textContent = state.verifierStock ? `${state.verifierStock.name} ${state.verifierStock.code}` : '基准模型';
+  }
+  if (pbSpread) {
+    pbSpread.textContent = `PB ${fmtNum(m.pb, 2, 'x')} · 息差 ${m.impact.spreadBp != null ? `${m.impact.spreadBp >= 0 ? '+' : ''}${m.impact.spreadBp}bp` : '--'}`;
+  }
+  if (titleEl) titleEl.textContent = res.title;
+  if (descEl) descEl.textContent = res.summary;
+
+  if (pbBadge) {
+    pbBadge.className = `badge ${m.pb < 1 ? 'badge-green' : 'badge-amber'} num`;
+    pbBadge.textContent = m.pb < 1 ? '破净正增厚' : 'PB≥1 净摊薄';
+  }
+  if (casFoot) {
+    casFoot.innerHTML = `
+      <span>集团增持每1元调增资本公积 <strong>${fmtSigned(m.cas33, 1, '%')}</strong></span>
+      <span>ΔBVPS <strong>${fmtSigned(m.impact.deltaBvps, 2, '%')}</strong> / 税前ΔEPS <strong>${fmtSigned(m.impact.deltaEpsPre, 2, '%')}</strong></span>
+    `;
+  }
+
+  const prev = state.verifierPrevMetrics;
+  if (supBadge) {
+    supBadge.className = `badge ${supportPct >= 1.5 ? 'badge-green' : 'badge-amber'} num`;
+    if (prev && prev.supportPct != null) {
+      tweenNumber(supBadge, prev.supportPct, supportPct, (v) => `${v.toFixed(2)}%`, 240, { flash: false });
+    } else {
+      supBadge.textContent = fmtNum(supportPct, 2, '%');
+    }
+  }
+  if (supFill) {
+    supFill.className = `gauge-fill ${supportPct >= 1.5 ? 'ok' : 'warn'}`;
+    supFill.style.clipPath = `inset(0 ${(100 - supportBar).toFixed(1)}% 0 0 round 999px)`;
+  }
+  if (supFoot) {
+    supFoot.innerHTML = `
+      <span>总市值 ${fmtNum(m.mcap, 0, '亿')} · 锁仓 ${(m.lockup * 100).toFixed(1)}% · 真实流通 ${fmtNum(m.mcap * (1 - m.lockup), 0, '亿')}</span>
+      <span>强支撑 ≥3.0%</span>
+    `;
+  }
+
+  if (netBadge) {
+    netBadge.className = `badge ${m.netShareChange < 0 ? 'badge-green' : 'badge-red'} num`;
+    if (prev && prev.netShareChange != null) {
+      tweenNumber(netBadge, prev.netShareChange, m.netShareChange, (v) => fmtSigned(v, 2, '%'), 240, { flash: false });
+    } else {
+      netBadge.textContent = fmtSigned(m.netShareChange, 2, '%');
+    }
+  }
+  if (netFoot) {
+    netFoot.innerHTML = `<span>${m.netShareChange < 0 ? '真实缩股：增厚每股盈利与股息含金量' : '触发净稀释红灯：激励或定增/转债反噬缩股'}</span>`;
+  }
+
+  if (covBadge) {
+    covBadge.className = `badge ${coverX != null && coverX >= 1.0 ? 'badge-green' : 'badge-red'} num`;
+    if (coverX == null) {
+      covBadge.textContent = '--';
+    } else if (prev && prev.coverX != null) {
+      tweenNumber(covBadge, prev.coverX, coverX, (v) => `${v.toFixed(2)}x`, 240, { flash: false });
+    } else {
+      covBadge.textContent = `${coverX}x`;
+    }
+  }
+  if (covFill) {
+    covFill.className = `gauge-fill ${coverX != null && coverX >= 1.0 ? 'ok' : 'danger'}`;
+    covFill.style.clipPath = `inset(0 ${(100 - coverBar).toFixed(1)}% 0 0 round 999px)`;
+  }
+
+  state.verifierPrevMetrics = { supportPct, netShareChange: m.netShareChange, coverX };
 }
 
 function selectVerifierStock(stock, rerender = true, opts = {}) {
@@ -2289,13 +2492,15 @@ function renderStockSheet(code) {
     toggleFavorite(s.code);
   });
 
+  const wasSkeleton = Boolean(body.querySelector('.skeleton-card'));
+
   if (!a) {
     if (s._auditError) {
       body.innerHTML = `
-        <div class="card" style="text-align:center; padding:22px 16px;">
+        <div class="card content-reveal" style="text-align:center; padding:22px 16px;">
           <div class="card-title">深度财报分片暂未加载</div>
           <div class="card-sub" style="margin-top:6px;">已展示基础估值（PB ${fmtNum(s.pb, 2, 'x')} · 股息 ${fmtNum(s.dy_pct, 2, '%')} · 负债率 ${fmtNum(s.debt_ratio, 1, '%')}）</div>
-          <button type="button" class="primary-btn pressable" id="btn-retry-audit" style="margin-top:14px;">重新加载深度体检</button>
+          <button type="button" class="btn-primary pressable" id="btn-retry-audit" style="margin-top:14px;">重新加载深度体检</button>
         </div>
       `;
       document.getElementById('btn-retry-audit')?.addEventListener('click', async () => {
@@ -2685,6 +2890,10 @@ function renderStockSheet(code) {
     </div>
   `;
 
+  if (wasSkeleton) {
+    animateContentReveal(body);
+  }
+
   // Smooth score tween if score changed during manual simulation
   if (computed) {
     const scoreEl = document.getElementById('audit-score-val');
@@ -2751,9 +2960,18 @@ function renderStockSheet(code) {
   document.getElementById('send-to-verifier-btn')?.addEventListener('click', () => {
     selectVerifierStock(s, true, { autoFill: true, clearPaste: true });
     stockSheetCtrl.close();
-    switchTab('verifier');
+    switchTab('verifier', { resetScroll: true });
     showToast(`已将「${s.name}」带入3秒排雷`, null, null, 1800);
   });
+}
+
+function syncSliderTrack(input) {
+  if (!input) return;
+  const min = parseFloat(input.min || '0');
+  const max = parseFloat(input.max || '100');
+  const val = parseFloat(input.value || '0');
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  input.style.setProperty('--slider-pct', `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`);
 }
 
 function bindStressSliders(s) {
@@ -2763,7 +2981,30 @@ function bindStressSliders(s) {
   const out = document.getElementById('stress-output');
   if (!pbIn || !frIn || !cycIn || !out) return;
 
+  // Mount output metric boxes ONCE so dragging sliders updates text & color at pure 60fps without DOM teardown
+  out.innerHTML = `
+    <div class="metric-box" style="background:var(--bg-subtle);">
+      <div class="metric-k">CAS 33 资本公积</div>
+      <div class="metric-v" id="st-out-cas">--</div>
+      <div class="metric-s" id="st-out-bvps">--</div>
+    </div>
+    <div class="metric-box" style="background:var(--bg-subtle);">
+      <div class="metric-k">3年余量FCF还本</div>
+      <div class="metric-v" id="st-out-cov">--</div>
+      <div class="metric-s" id="st-out-cov-sub">--</div>
+    </div>
+  `;
+
+  const casEl = document.getElementById('st-out-cas');
+  const bvpsEl = document.getElementById('st-out-bvps');
+  const covEl = document.getElementById('st-out-cov');
+  const covSubEl = document.getElementById('st-out-cov-sub');
+
   function updateStress() {
+    syncSliderTrack(pbIn);
+    syncSliderTrack(frIn);
+    syncSliderTrack(cycIn);
+
     const pb = parseFloat(pbIn.value);
     const frac = parseFloat(frIn.value) / 100;
     const cyc = parseFloat(cycIn.value);
@@ -2780,18 +3021,18 @@ function bindStressSliders(s) {
     const loanYi = (s.total_mcap_yi || 300) * frac;
     const cover = calcFcfCoverX(stressedFcf, s.annual_div_yi || 0, loanYi);
 
-    out.innerHTML = `
-      <div class="metric-box" style="background:var(--bg-subtle);">
-        <div class="metric-k">CAS 33 资本公积</div>
-        <div class="metric-v ${cas33 >= 0 ? 'txt-ok' : 'txt-danger'}">${fmtSigned(cas33, 1, '%')}</div>
-        <div class="metric-s">ΔBVPS ${fmtSigned(imp.deltaBvps, 2, '%')}</div>
-      </div>
-      <div class="metric-box" style="background:var(--bg-subtle);">
-        <div class="metric-k">3年余量FCF还本</div>
-        <div class="metric-v ${cover != null && cover >= 1 ? 'txt-ok' : 'txt-danger'}">${cover != null ? `${cover}x` : '--'}</div>
-        <div class="metric-s">${cover != null && cover >= 1 ? '还本安全 (≥1.0x)' : '触发还本红灯 (<1.0x)'}</div>
-      </div>
-    `;
+    if (casEl) {
+      casEl.className = `metric-v ${cas33 >= 0 ? 'txt-ok' : 'txt-danger'}`;
+      casEl.textContent = fmtSigned(cas33, 1, '%');
+    }
+    if (bvpsEl) bvpsEl.textContent = `ΔBVPS ${fmtSigned(imp.deltaBvps, 2, '%')}`;
+    if (covEl) {
+      covEl.className = `metric-v ${cover != null && cover >= 1 ? 'txt-ok' : 'txt-danger'}`;
+      covEl.textContent = cover != null ? `${cover}x` : '--';
+    }
+    if (covSubEl) {
+      covSubEl.textContent = cover != null && cover >= 1 ? '还本安全 (≥1.0x)' : '触发还本红灯 (<1.0x)';
+    }
   }
 
   pbIn.addEventListener('input', updateStress);
@@ -2837,7 +3078,7 @@ function renderSettingsSheet() {
 
     <button class="btn-primary pressable" type="button" id="manual-sync-now-btn">立即直连同步全部实时行情</button>
 
-    <!-- Favorites Backup & Restore ("会丢东西的难误碰") -->
+    <!-- Favorites Backup & Restore ("会丢东西的难误碰" + unified disclosure motion) -->
     <div class="card" style="padding:13px 14px; display:flex; flex-direction:column; gap:10px;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <div>
@@ -2847,11 +3088,18 @@ function renderSettingsSheet() {
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="btn-secondary pressable" type="button" id="fav-export-btn" style="flex:1; min-width:120px;">复制收藏备份</button>
-        <button class="btn-secondary pressable" type="button" id="fav-import-toggle-btn" style="flex:1; min-width:120px;">导入 / 恢复</button>
+        <button class="btn-secondary pressable" type="button" id="fav-import-toggle-btn" aria-expanded="false" style="flex:1; min-width:120px;">
+          <span>导入 / 恢复</span>
+          <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
       </div>
-      <div id="fav-import-box" hidden style="display:flex; flex-direction:column; gap:8px;">
-        <textarea id="fav-import-input" class="paste-area" rows="2" placeholder="粘贴备份 JSON，或直接输入代码如：600028 000786 600050"></textarea>
-        <button class="btn-primary pressable" type="button" id="fav-import-apply-btn">确认导入到收藏夹</button>
+      <div id="fav-import-body" class="disclosure-body" data-open="false">
+        <div class="disclosure-inner">
+          <div style="display:flex; flex-direction:column; gap:8px; padding-top:2px;">
+            <textarea id="fav-import-input" class="paste-area" rows="2" placeholder="粘贴备份 JSON，或直接输入代码如：600028 000786 600050"></textarea>
+            <button class="btn-primary pressable" type="button" id="fav-import-apply-btn">确认导入到收藏夹</button>
+          </div>
+        </div>
       </div>
       ${
         getFavoriteCount() > 0
@@ -2887,21 +3135,33 @@ function renderSettingsSheet() {
 
   state.favClearArmed = false;
 
-  document.getElementById('fav-export-btn')?.addEventListener('click', async () => {
+  bindDisclosure('fav-import-toggle-btn', 'fav-import-body');
+
+  document.getElementById('fav-export-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     const cnt = getFavoriteCount();
     if (cnt === 0) {
+      triggerShake(btn);
       showToast('收藏夹暂无标的，点亮任意股票右侧 ☆ 即可加入');
       return;
     }
     const payload = JSON.stringify(state.favorites);
     try {
       await navigator.clipboard.writeText(payload);
+      btn.classList.add('btn-copied');
+      btn.textContent = `✓ 已复制 ${cnt} 只备份`;
+      setTimeout(() => {
+        btn.classList.remove('btn-copied');
+        btn.textContent = '复制收藏备份';
+      }, 1800);
       showToast(`已复制 ${cnt} 只收藏备份（含基准价与时间）`);
     } catch {
-      const box = document.getElementById('fav-import-box');
+      const impBody = document.getElementById('fav-import-body');
+      const impBtn = document.getElementById('fav-import-toggle-btn');
       const inp = document.getElementById('fav-import-input');
-      if (box && inp) {
-        box.hidden = false;
+      if (impBody && inp) {
+        impBody.setAttribute('data-open', 'true');
+        impBtn?.setAttribute('aria-expanded', 'true');
         inp.value = payload;
         inp.select();
       }
@@ -2909,14 +3169,12 @@ function renderSettingsSheet() {
     }
   });
 
-  document.getElementById('fav-import-toggle-btn')?.addEventListener('click', () => {
-    const box = document.getElementById('fav-import-box');
-    if (box) box.hidden = !box.hidden;
-  });
-
   document.getElementById('fav-import-apply-btn')?.addEventListener('click', () => {
-    const raw = (document.getElementById('fav-import-input')?.value || '').trim();
+    const inp = document.getElementById('fav-import-input');
+    const raw = (inp?.value || '').trim();
     if (!raw) {
+      triggerShake(inp);
+      inp?.focus();
       showToast('请先粘贴备份或输入 6 位股票代码');
       return;
     }
@@ -2954,6 +3212,7 @@ function renderSettingsSheet() {
       }
     }
     if (added === 0) {
+      triggerShake(inp);
       showToast('未识别到新的有效国央企代码');
       return;
     }
@@ -3006,8 +3265,11 @@ function renderSettingsSheet() {
   });
 
   document.getElementById('save-token-btn')?.addEventListener('click', () => {
-    const val = (document.getElementById('gh-pat-input')?.value || '').trim();
+    const inp = document.getElementById('gh-pat-input');
+    const val = (inp?.value || '').trim();
     if (!val) {
+      triggerShake(inp);
+      inp?.focus();
       showToast('请先粘贴 GitHub Token');
       return;
     }
@@ -3020,7 +3282,10 @@ function renderSettingsSheet() {
     const token = localStorage.getItem(STORAGE_KEYS.ghToken);
     if (!token) return;
     const btn = document.getElementById('dispatch-actions-btn');
-    if (btn) btn.textContent = '正在请求 GitHub Actions…';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在请求 GitHub Actions…';
+    }
     try {
       const res = await fetch(
         `https://api.github.com/repos/${state.data.meta.repo}/actions/workflows/update-and-deploy.yml/dispatches`,
@@ -3039,11 +3304,19 @@ function renderSettingsSheet() {
         settingsSheetCtrl.close();
       } else {
         showToast(`触发失败 (HTTP ${res.status})，请检查 Token 权限`);
-        if (btn) btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+          triggerShake(btn);
+        }
       }
     } catch {
       showToast('网络请求失败，请稍后重试');
-      if (btn) btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🚀 立即触发 GitHub Actions 更新';
+        triggerShake(btn);
+      }
     }
   });
 
@@ -3085,17 +3358,34 @@ function bindDisclosure(btnId, bodyId) {
   };
 }
 
-// --- Tab Navigation ---
-function switchTab(target) {
+// --- Directional Tab Navigation + Per-Tab Scroll Memory (iOS UITabBarController craft) ---
+function switchTab(target, { resetScroll = false } = {}) {
+  const scroller = document.getElementById('main-scroll');
   if (state.activeTab === target) {
-    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+    scroller?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     return;
   }
+
+  const prevTab = state.activeTab;
+  if (scroller) {
+    state.tabScrollTop[prevTab] = scroller.scrollTop;
+  }
+  const prevIdx = TAB_ORDER[prevTab] ?? 0;
+  const nextIdx = TAB_ORDER[target] ?? 0;
+  const movingRight = nextIdx >= prevIdx;
+
   state.activeTab = target;
   document.querySelectorAll('.tab-view').forEach((sec) => {
     const match = sec.dataset.tab === target;
     sec.hidden = !match;
-    sec.classList.toggle('active', match);
+    sec.classList.remove('active', 'enter-right', 'enter-left', 'enter-fade');
+    if (match) {
+      sec.classList.add('active');
+      if (!prefersReducedMotion()) {
+        void sec.offsetWidth;
+        sec.classList.add(movingRight ? 'enter-right' : 'enter-left');
+      }
+    }
   });
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     const match = btn.dataset.target === target;
@@ -3106,8 +3396,16 @@ function switchTab(target) {
   const titleEl = document.getElementById('nav-title');
   if (titleEl) {
     titleEl.textContent = TAB_TITLES[target] || '稳市雷达';
+    if (!prefersReducedMotion()) {
+      titleEl.classList.remove('title-glide-right', 'title-glide-left');
+      void titleEl.offsetWidth;
+      titleEl.classList.add(movingRight ? 'title-glide-right' : 'title-glide-left');
+    }
   }
-  document.getElementById('main-scroll')?.scrollTo({ top: 0 });
+
+  if (scroller) {
+    scroller.scrollTop = resetScroll ? 0 : (state.tabScrollTop[target] || 0);
+  }
 
   if (target === 'pools') {
     requestAnimationFrame(() =>
@@ -3138,8 +3436,9 @@ function wireEvents() {
     }
   });
 
-  // Settings Button
-  document.getElementById('settings-btn')?.addEventListener('click', () => {
+  // Settings Button (gear gently rotates while sheet is open)
+  document.getElementById('settings-btn')?.addEventListener('click', (e) => {
+    e.currentTarget.classList.add('is-open');
     renderSettingsSheet();
     settingsSheetCtrl.open();
   });
@@ -3228,7 +3527,7 @@ function wireEvents() {
       state.trackerLimit = 50;
       renderPools();
       renderTracker();
-      switchTab('pools');
+      switchTab('pools', { resetScroll: true });
       return;
     }
     const ownBtn = e.target.closest('[data-own-filter]');
@@ -3619,6 +3918,23 @@ function wireEvents() {
     stockSheetCtrl?.close();
     settingsSheetCtrl?.close();
   });
+
+  // Global Escape key dismissal for Desktop & iPad keyboard users ("按下去有回应，再按能收回")
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (stockSheetCtrl?.isOpen()) {
+      stockSheetCtrl.close();
+      return;
+    }
+    if (settingsSheetCtrl?.isOpen()) {
+      settingsSheetCtrl.close();
+      return;
+    }
+    const vSug = document.getElementById('verifier-suggest');
+    if (vSug && !vSug.hidden) {
+      vSug.hidden = true;
+    }
+  });
 }
 
 // --- Bootstrap ---
@@ -3632,6 +3948,7 @@ function init() {
     sheetEl: document.getElementById('stock-sheet'),
     handleEl: document.getElementById('sheet-handle-zone'),
     extraDragEl: document.getElementById('stock-sheet-head'),
+    bodyEl: document.getElementById('stock-sheet-body'),
     backdropEl,
     appShellEl,
     onClose: () => {
@@ -3642,8 +3959,12 @@ function init() {
   settingsSheetCtrl = createSheetController({
     sheetEl: document.getElementById('settings-sheet'),
     handleEl: document.getElementById('settings-handle-zone'),
+    bodyEl: document.getElementById('settings-sheet-body'),
     backdropEl,
     appShellEl,
+    onClose: () => {
+      document.getElementById('settings-btn')?.classList.remove('is-open');
+    },
   });
 
   bindPullToRefresh({

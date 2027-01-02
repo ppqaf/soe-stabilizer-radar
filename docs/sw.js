@@ -1,12 +1,12 @@
-const CACHE_NAME = 'soe-radar-v1.5.2';
+const CACHE_NAME = 'soe-radar-v1.6.0';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
-  './css/styles.css?v=152',
+  './css/styles.css?v=160',
   './js/motion.js',
   './js/verifier.js',
-  './js/app.js?v=152',
+  './js/app.js?v=160',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

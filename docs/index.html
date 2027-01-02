@@ -19,7 +19,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
 
-  <link rel="stylesheet" href="./css/styles.css?v=152" />
+  <link rel="stylesheet" href="./css/styles.css?v=160" />
   <script>
     if (window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) {
       document.documentElement.classList.add('ios-standalone');
@@ -124,8 +124,12 @@
           <!-- 6-Pool Horizontal Selector (with leading 全实业池 cross-pool view) -->
           <div id="pool-pills" class="h-scroll-row pool-pills" role="tablist" aria-label="机制池切换"></div>
 
-          <!-- Conditional Active-Filter Summary Strip (0px when no filter active) -->
-          <div id="pool-active-bar" class="active-filter-bar" hidden></div>
+          <!-- Conditional Active-Filter Summary Strip (smooth 0fr -> 1fr reveal) -->
+          <div id="pool-active-wrap" class="disclosure-body active-bar-wrap" data-open="false">
+            <div class="disclosure-inner">
+              <div id="pool-active-bar" class="active-filter-bar"></div>
+            </div>
+          </div>
 
           <!-- Active Pool Strategy Context + Inline Direct Sort Control -->
           <div class="toolbar-card">
@@ -200,8 +204,12 @@
 
           <div id="tracker-funnel" class="card funnel-card"></div>
 
-          <!-- Conditional Active-Filter Bar + Direct Sort Bar for Tracker -->
-          <div id="tracker-active-bar" class="active-filter-bar" hidden></div>
+          <!-- Conditional Active-Filter Bar (smooth 0fr -> 1fr reveal) -->
+          <div id="tracker-active-wrap" class="disclosure-body active-bar-wrap" data-open="false">
+            <div class="disclosure-inner">
+              <div id="tracker-active-bar" class="active-filter-bar"></div>
+            </div>
+          </div>
 
           <div class="toolbar-card compact-toolbar">
             <div class="toolbar-top">
@@ -372,6 +380,6 @@
     <button id="toast-action" class="toast-action pressable" type="button" hidden>撤销</button>
   </div>
 
-  <script type="module" src="./js/app.js?v=152"></script>
+  <script type="module" src="./js/app.js?v=160"></script>
 </body>
 </html>
